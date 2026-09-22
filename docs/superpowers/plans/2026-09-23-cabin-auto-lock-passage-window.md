@@ -109,7 +109,8 @@ firmware behaviour: `docs/superpowers/spikes/2026-09-22-passage-mode-spike.md`.
 - Produces: `FakeTTLock.window`, `.disarms`, `.helper_at_call`, `.passage_helper_entity`, `.raise_on()`,
   `.refresh_passage()`, `RequestFailed`; conftest names `PASSAGE_HELPER`, `W_NONE_BEFORE`, `LOCK_CALL`, `CLEAR`,
   `VACATE`, `arm()`, `open_data()`, `open_call()`, `w_ts()`, `w_is_none()`, `local_ts()`, `at()`, `set_w_none()`; blueprint inputs
-  `passage_helper` (required), `passage_slack` (default 15), `passage_mode_sensor` (now required).
+  `passage_helper` (required), `passage_slack` (default 15), `passage_mode_sensor` (now required). The conftest
+  `VACATE` is not yet used by any test at this task (the existing files keep their local constants until Task 2).
 
 - [ ] **Step 1: Write the failing harness tests**
 
@@ -583,8 +584,9 @@ async def policy(hass: HomeAssistant, fake: FakeTTLock, hooks, notifications, cl
     if hass.states.get(AUTOMATION) is not None:
         await hass.services.async_call("automation", "turn_off", {"entity_id": AUTOMATION}, blocking=True)
         await hass.async_block_till_done()
-    assert fake.disarms == 0, "the automation disabled auto-lock (D32 forbids it)"
 ```
+
+(The suite-wide "never disarmed" assertion is added to this teardown in Task 2, when the blueprint stops disarming.)
 
 - [ ] **Step 5: Blueprint interface (inputs + variables only, no behaviour yet)**
 
@@ -647,13 +649,15 @@ In `automation/cabin_auto_lock.yaml`:
 - [ ] **Step 6: Run the whole suite and see the interface-only fallout**
 
 Run: `uv run pytest -q`
-Expected: the harness tests pass except `test_fake_passage_mode_mirrors_the_schedule_and_the_clock` and the raise
-test, which pass too (they test the fake); the existing suite is RED in exactly these places, all of which Task 2
-rewrites: `test_05_settle.py::test_t24_resting_policy_off_off_*`, `::test_t24_person_in_a_zone_inside_*`,
-`::test_t24_person_in_a_zone_elsewhere_*`, `::test_t24_resting_policy_lock_only`, `::test_t24_resting_policy_arm_only`,
-`::test_t26_*`, `::test_t25_*` (unknown inputs `resting_arm_auto_lock` / `resting_armed_seconds`), and
-`::test_t19_bedroom_motion_makes_it_resting_*`. Every other test is green. Paste the failing test ids into the report;
-if anything else fails, stop and report BLOCKED with the output.
+Expected: all of `test_00_harness.py` passes; the existing suite is RED in exactly the tests that pass the removed
+inputs `resting_arm_auto_lock` / `resting_armed_seconds` (whether HA rejects the unknown input at setup or ignores it
+and the assertion fails): `test_05_settle.py::test_t24_resting_policy_off_off_leaves_door_free_then_vacates_when_phones_leave`,
+`::test_t24_person_in_a_zone_inside_the_home_zone_is_present`, `::test_t24_person_in_a_zone_elsewhere_is_not_present`,
+`::test_t24_resting_policy_lock_only`, `::test_t26_resting_arms_at_its_own_seconds_only_when_off`,
+`::test_t25_explicit_lock_is_never_weakened_by_a_resting_refresh` (both parameters), and
+`::test_t19_bedroom_motion_makes_it_resting_when_phones_are_invisible`. `test_t24_resting_policy_arm_only` still passes
+(it only passes `resting_lock_bolt=False`). Every other test is green. Paste the failing test ids into the report; if
+anything else fails, stop and report BLOCKED with the output.
 
 To keep this task green on its own, mark those tests with
 `@pytest.mark.xfail(reason="Task 2 rewrites the resting policy (D33)", strict=True)` (add `import pytest` where
@@ -825,6 +829,12 @@ async def test_t40_unavailable_passage_sensor_counts_as_unreachable_at_a_settle(
     await hass.async_block_till_done()
     assert fake.calls == []
     assert notifications["create"][0].data["title"] == "Cabin auto-lock: settle pending"
+```
+
+In `tests/conftest.py`, append to the `policy` fixture's teardown (after the `automation.turn_off` block):
+
+```python
+    assert fake.disarms == 0, "the automation disabled auto-lock (D32 forbids it)"
 ```
 
 Rewrite the existing tests as follows.
@@ -1852,10 +1862,9 @@ Notes for the implementer:
 
 - [ ] **Step 4: Run the suite and see it pass**
 
-Run: `uv run pytest -q` — expected `… passed` with no failures and no teardown errors (the fixture's D32 assertion).
-Expected count: the previous 154 − 8 (t24 arm/lock-only, t26, two t25 params merged, the Task 1 xfails) + 10 new
-in `test_10_window.py` + 1 harness raise test + 1 harness passage test = report the exact number.
-Then `uv run ruff check .`.
+Run: `uv run pytest -q` — expected `… passed` with no failures and no teardown errors (the fixture's D32 assertion
+now guards every test that occupies the cabin). Report the exact count (Task 1 had 156; this task removes the
+`resting_arm_auto_lock`/`resting_armed_seconds` tests and adds ten in `test_10_window.py`). Then `uv run ruff check .`.
 
 - [ ] **Step 5: Commit**
 
