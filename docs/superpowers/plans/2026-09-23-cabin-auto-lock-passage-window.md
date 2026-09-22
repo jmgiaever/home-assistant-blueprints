@@ -199,7 +199,7 @@ async def test_harness_a_raising_service_aborts_the_run_and_the_next_run_complet
     await hass.async_block_till_done()
     assert [n for n, _ in fake.calls] == ["ttlock.configure_passage_mode"]     # the run died at the raising call
     assert hass.states.get(LOCK).state == "unlocked"
-    assert "While executing automation automation.probe" in caplog.text
+    assert "Unexpected error while executing automation automation.probe" in caplog.text   # HA 2026.8 wording
     await hass.services.async_call("input_boolean", "turn_off", {"entity_id": "input_boolean.probe"}, blocking=True)
     await hass.services.async_call("input_boolean", "turn_on", {"entity_id": "input_boolean.probe"}, blocking=True)
     await hass.async_block_till_done()
@@ -649,15 +649,14 @@ In `automation/cabin_auto_lock.yaml`:
 - [ ] **Step 6: Run the whole suite and see the interface-only fallout**
 
 Run: `uv run pytest -q`
-Expected: all of `test_00_harness.py` passes; the existing suite is RED in exactly the tests that pass the removed
-inputs `resting_arm_auto_lock` / `resting_armed_seconds` (whether HA rejects the unknown input at setup or ignores it
-and the assertion fails): `test_05_settle.py::test_t24_resting_policy_off_off_leaves_door_free_then_vacates_when_phones_leave`,
-`::test_t24_person_in_a_zone_inside_the_home_zone_is_present`, `::test_t24_person_in_a_zone_elsewhere_is_not_present`,
-`::test_t24_resting_policy_lock_only`, `::test_t26_resting_arms_at_its_own_seconds_only_when_off`,
-`::test_t25_explicit_lock_is_never_weakened_by_a_resting_refresh` (both parameters), and
-`::test_t19_bedroom_motion_makes_it_resting_when_phones_are_invisible`. `test_t24_resting_policy_arm_only` still passes
-(it only passes `resting_lock_bolt=False`). Every other test is green. Paste the failing test ids into the report; if
-anything else fails, stop and report BLOCKED with the output.
+Expected: all of `test_00_harness.py` passes. HA silently ignores unknown blueprint inputs (verified in this task), so
+a test that passes the removed inputs is RED only when its assertions depended on the removed resting arm/seconds
+behaviour: `test_05_settle.py::test_t24_resting_policy_off_off_leaves_door_free_then_vacates_when_phones_leave`,
+`::test_t24_person_in_a_zone_inside_the_home_zone_is_present`, `::test_t24_resting_policy_lock_only`,
+`::test_t26_resting_arms_at_its_own_seconds_only_when_off` and
+`::test_t19_bedroom_motion_makes_it_resting_when_phones_are_invisible` (five tests). `test_t24_person_in_a_zone_elsewhere_is_not_present`,
+both parameters of `test_t25_*` and `test_t24_resting_policy_arm_only` still pass. Every other test is green. Paste the
+failing test ids into the report; if anything else fails, stop and report BLOCKED with the output.
 
 To keep this task green on its own, mark those tests with
 `@pytest.mark.xfail(reason="Task 2 rewrites the resting policy (D33)", strict=True)` (add `import pytest` where
@@ -1862,9 +1861,9 @@ Notes for the implementer:
 
 - [ ] **Step 4: Run the suite and see it pass**
 
-Run: `uv run pytest -q` — expected `… passed` with no failures and no teardown errors (the fixture's D32 assertion
-now guards every test that occupies the cabin). Report the exact count (Task 1 had 156; this task removes the
-`resting_arm_auto_lock`/`resting_armed_seconds` tests and adds ten in `test_10_window.py`). Then `uv run ruff check .`.
+Run: `uv run pytest -q` — expected `… passed` with no failures, no xfails left and no teardown errors (the fixture's
+D32 assertion now guards every test that occupies the cabin). Report the exact count (Task 1 ended at 151 passed +
+5 xfailed; this task rewrites those and adds ten in `test_10_window.py`). Then `uv run ruff check .`.
 
 - [ ] **Step 5: Commit**
 
