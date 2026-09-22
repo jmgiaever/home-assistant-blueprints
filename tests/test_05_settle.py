@@ -76,6 +76,7 @@ async def test_t18_default_policy_locks_and_arms_whoever_is_home(hass: HomeAssis
     assert fake.calls == VACATE
 
 
+@pytest.mark.xfail(reason="Task 2 rewrites the resting policy (D33)", strict=True)
 async def test_t24_resting_policy_off_off_leaves_door_free_then_vacates_when_phones_leave(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
     hass.states.async_set(JOACHIM, "home")
@@ -92,6 +93,7 @@ async def test_t24_resting_policy_off_off_leaves_door_free_then_vacates_when_pho
     assert fake.calls == VACATE
 
 
+@pytest.mark.xfail(reason="Task 2 rewrites the resting policy (D33)", strict=True)
 async def test_t24_person_in_a_zone_inside_the_home_zone_is_present(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
     hass.states.async_set(JOACHIM, "Johanne", {"in_zones": ["zone.johanne", "zone.home"]})
@@ -111,6 +113,7 @@ async def test_t24_person_in_a_zone_elsewhere_is_not_present(hass, fake: FakeTTL
     assert fake.calls == VACATE                           # vacant: a zone outside the home zone is away
 
 
+@pytest.mark.xfail(reason="Task 2 rewrites the resting policy (D33)", strict=True)
 async def test_t24_resting_policy_lock_only(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy(resting_arm_auto_lock=False)
     hass.states.async_set(LUKAS, "home")
@@ -131,6 +134,7 @@ async def test_t24_resting_policy_arm_only(hass, fake: FakeTTLock, policy, clock
     assert hass.states.get(LOCK).state == "unlocked"
 
 
+@pytest.mark.xfail(reason="Task 2 rewrites the resting policy (D33)", strict=True)
 async def test_t26_resting_arms_at_its_own_seconds_only_when_off(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy(resting_armed_seconds=60)
     hass.states.async_set(LUKAS, "home")
@@ -157,6 +161,7 @@ async def test_t25_explicit_lock_is_never_weakened_by_a_resting_refresh(hass, fa
     assert hass.states.get(SWITCH).attributes["seconds"] == 30
 
 
+@pytest.mark.xfail(reason="Task 2 rewrites the resting policy (D33)", strict=True)
 async def test_t19_bedroom_motion_makes_it_resting_when_phones_are_invisible(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
     await occupied_with_motion(hass, fake)

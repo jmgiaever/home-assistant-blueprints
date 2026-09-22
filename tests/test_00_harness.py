@@ -1,9 +1,10 @@
-"""The harness itself: blueprint loads, automation is on, fake services are wired, no lingering timers."""
+"""The harness itself: blueprint loads, automation is on, fake services are wired, raise semantics pinned."""
 
 from homeassistant.core import HomeAssistant
+from homeassistant.setup import async_setup_component
 
-from .conftest import AUTOMATION, HELPER, STATE
-from .fakes import LOCK, SWITCH, FakeTTLock
+from .conftest import AUTOMATION, HELPER, PASSAGE_HELPER, STATE, w_is_none
+from .fakes import LOCK, PASSAGE, SWITCH, FakeTTLock
 
 
 async def test_blueprint_loads_and_scene_is_vacant(hass: HomeAssistant, fake: FakeTTLock, policy) -> None:
@@ -12,18 +13,19 @@ async def test_blueprint_loads_and_scene_is_vacant(hass: HomeAssistant, fake: Fa
     assert hass.states.get(LOCK).state == "locked"
     assert hass.states.get(SWITCH).state == "on"
     assert hass.states.get(SWITCH).attributes["seconds"] == 30
+    assert hass.states.get(PASSAGE).state == "off"
     assert hass.states.get(STATE).state == "vacant"
     assert hass.states.get(HELPER).attributes["timestamp"] > 0
+    assert hass.states.get(PASSAGE_HELPER) is not None and w_is_none(hass)
     assert fake.calls == []
 
 
-async def test_all_defaults_configuration_loads_and_occupies(hass: HomeAssistant, fake: FakeTTLock, policy) -> None:
-    await policy(last_operator_sensor="", passage_mode_sensor="", motion_sensors=[], resting_sensors=[],
-                 presence_entities=[], trusted_operators=[], notify_actions=[], state_select="",
-                 on_occupied=[], on_resting=[], on_vacant=[])
-    fake.event("unlock by fingerprint", operator="Joachim")
-    await hass.async_block_till_done()
-    assert fake.calls_of("ttlock.configure_autolock") == [{"entity_id": [LOCK], "enabled": False}]
+async def test_all_defaults_configuration_loads(hass: HomeAssistant, fake: FakeTTLock, policy) -> None:
+    """Every optional input at its default still yields a working automation (the required ones are the lock
+    entities and the two helpers)."""
+    await policy(last_operator_sensor="", motion_sensors=[], resting_sensors=[], presence_entities=[],
+                 trusted_operators=[], notify_actions=[], state_select="", on_occupied=[], on_resting=[], on_vacant=[])
+    assert hass.states.get(AUTOMATION).state == "on"
 
 
 async def test_fake_lock_mirrors_commands(hass: HomeAssistant, fake: FakeTTLock) -> None:
@@ -31,6 +33,7 @@ async def test_fake_lock_mirrors_commands(hass: HomeAssistant, fake: FakeTTLock)
     assert hass.states.get(LOCK).state == "unlocked"
     await hass.services.async_call("ttlock", "configure_autolock", {"entity_id": LOCK, "enabled": False}, blocking=True)
     assert hass.states.get(SWITCH).state == "off"
+    assert fake.disarms == 1
     fake.fail("lock.lock", times=1)
     await hass.services.async_call("lock", "lock", {"entity_id": LOCK}, blocking=True)
     assert hass.states.get(LOCK).state == "unlocked"          # first call ignored
@@ -38,3 +41,48 @@ async def test_fake_lock_mirrors_commands(hass: HomeAssistant, fake: FakeTTLock)
     assert hass.states.get(LOCK).state == "locked"
     assert [n for n, _ in fake.calls] == ["lock.unlock", "ttlock.configure_autolock", "lock.lock", "lock.lock"]
     assert fake.calls_of("lock.lock")[0]["entity_id"] in (LOCK, [LOCK])   # a direct call passes a string; automations pass a list
+
+
+async def test_fake_passage_mode_mirrors_the_schedule_and_the_clock(hass: HomeAssistant, fake: FakeTTLock, freezer) -> None:
+    from datetime import datetime
+    from homeassistant.util import dt as dt_util
+    freezer.move_to(datetime(2026, 9, 23, 14, 18, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))   # a Wednesday
+    await hass.services.async_call("ttlock", "configure_passage_mode", {
+        "entity_id": LOCK, "enabled": True, "auto_unlock": False, "all_day": False,
+        "start_time": "14:18", "end_time": "15:19", "days": ["wed"]}, blocking=True)
+    assert hass.states.get(PASSAGE).state == "on"
+    assert fake.window["end_time"] == "15:19"
+    freezer.move_to(datetime(2026, 9, 23, 15, 19, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    assert hass.states.get(PASSAGE).state == "on"             # the sensor only moves on a coordinator update
+    fake.refresh_passage()
+    assert hass.states.get(PASSAGE).state == "off"            # the window ended at its end minute
+    await hass.services.async_call("ttlock", "configure_passage_mode", {"entity_id": LOCK, "enabled": False}, blocking=True)
+    assert fake.window is None and hass.states.get(PASSAGE).state == "off"
+
+
+async def test_harness_a_raising_service_aborts_the_run_and_the_next_run_completes(hass: HomeAssistant, fake: FakeTTLock, caplog) -> None:
+    """Pins the HA fact the failure design rests on (amendment §2): a plain Exception from a service ends the run
+    even with continue_on_error (HA continues only past HomeAssistantError); the next run is unaffected."""
+    assert await async_setup_component(hass, "input_boolean", {"input_boolean": {"probe": {}}})
+    assert await async_setup_component(hass, "automation", {"automation": [{
+        "id": "probe", "alias": "probe", "mode": "queued",
+        "triggers": [{"trigger": "state", "entity_id": "input_boolean.probe", "to": "on"}],
+        "actions": [
+            {"action": "ttlock.configure_passage_mode", "target": {"entity_id": LOCK},
+             "data": {"enabled": False}, "continue_on_error": True},
+            {"action": "lock.lock", "target": {"entity_id": LOCK}},
+        ],
+    }]})
+    await hass.async_block_till_done()
+    fake.set_lock_state("unlocked")
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    await hass.services.async_call("input_boolean", "turn_on", {"entity_id": "input_boolean.probe"}, blocking=True)
+    await hass.async_block_till_done()
+    assert [n for n, _ in fake.calls] == ["ttlock.configure_passage_mode"]     # the run died at the raising call
+    assert hass.states.get(LOCK).state == "unlocked"
+    assert "Unexpected error while executing automation automation.probe" in caplog.text
+    await hass.services.async_call("input_boolean", "turn_off", {"entity_id": "input_boolean.probe"}, blocking=True)
+    await hass.services.async_call("input_boolean", "turn_on", {"entity_id": "input_boolean.probe"}, blocking=True)
+    await hass.async_block_till_done()
+    assert [n for n, _ in fake.calls] == ["ttlock.configure_passage_mode", "ttlock.configure_passage_mode", "lock.lock"]
+    assert hass.states.get(LOCK).state == "locked"

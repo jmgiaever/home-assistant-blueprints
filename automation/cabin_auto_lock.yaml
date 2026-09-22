@@ -54,9 +54,8 @@ blueprint:
                 - integration: ttlock
                   domain: sensor
         passage_mode_sensor:
-          name: Passage mode sensor (optional)
-          description: While passage mode is on (guest hours) the timer never locks the door.
-          default: ""
+          name: Passage mode sensor
+          description: The lock's "Passage Mode" binary sensor. This automation writes the lock's passage schedule; the sensor shows whether the window it wrote is live.
           selector:
             entity:
               filter:
@@ -71,6 +70,16 @@ blueprint:
           description: >-
             An input_datetime helper WITH date and time, one per lock. It stores "not before" and
             survives restarts. Create it under Settings → Devices & services → Helpers.
+          selector:
+            entity:
+              filter:
+                - domain: input_datetime
+        passage_helper:
+          name: Passage window helper
+          description: >-
+            A second input_datetime helper WITH date and time, one per lock. It stores "passage window until",
+            the end of the window this automation last wrote to the lock, and survives restarts.
+            2000-01-01 00:00 means "no window"; never edit it by hand.
           selector:
             entity:
               filter:
@@ -95,9 +104,22 @@ blueprint:
               max: 720
               unit_of_measurement: min
               mode: box
+        passage_slack:
+          name: Passage slack
+          description: >-
+            Minutes past the vacancy timer at which the lock's own deadline is written. Bounds how long a dead
+            Home Assistant leaves the door open past the timer, and the write rate (at most one write per slack
+            while people move).
+          default: 15
+          selector:
+            number:
+              min: 5
+              max: 60
+              unit_of_measurement: min
+              mode: box
         armed_seconds:
           name: Armed auto-lock seconds (S)
-          description: Auto-lock countdown used when the cabin is vacant.
+          description: Auto-lock countdown re-armed when the automation finds auto-lock disabled at a settle. The automation never disables auto-lock.
           default: 30
           selector:
             number:
@@ -112,24 +134,10 @@ blueprint:
       input:
         resting_lock_bolt:
           name: Lock the bolt when resting
+          description: "Off leaves an unlocked door unlocked while the household is here but quiet: no window, and no countdown until the next unlock."
           default: true
           selector:
             boolean: {}
-        resting_arm_auto_lock:
-          name: Arm auto-lock when resting
-          default: true
-          selector:
-            boolean: {}
-        resting_armed_seconds:
-          name: Resting auto-lock seconds
-          description: Countdown used when resting arms auto-lock. Never re-configures an already armed lock.
-          default: 30
-          selector:
-            number:
-              min: 1
-              max: 60
-              unit_of_measurement: s
-              mode: box
     occupancy:
       name: Occupancy sources
       icon: mdi:motion-sensor
@@ -280,7 +288,7 @@ triggers:
     at: !input vacancy_helper
   - id: passage_off
     trigger: template
-    value_template: "{{ passage_mode_sensor != '' and is_state(passage_mode_sensor, 'off') }}"
+    value_template: "{{ is_state(passage_mode_sensor, 'off') }}"
   - id: lock_available
     trigger: state
     entity_id: !input lock_entity
@@ -300,18 +308,20 @@ variables:
   last_trigger_sensor: !input last_trigger_sensor
   auto_lock_switch: !input auto_lock_switch
   last_operator_sensor: !input last_operator_sensor
+  passage_mode_sensor: !input passage_mode_sensor
   vacancy_helper: !input vacancy_helper
+  passage_helper: !input passage_helper
   motion_delay: !input motion_delay
   presence_delay: !input presence_delay
+  passage_slack: !input passage_slack
   armed_seconds: !input armed_seconds
   resting_lock_bolt: !input resting_lock_bolt
-  resting_arm_auto_lock: !input resting_arm_auto_lock
-  resting_armed_seconds: !input resting_armed_seconds
   motion_sensors: !input motion_sensors
   resting_sensors: !input resting_sensors
   presence_entities: !input presence_entities
   trusted_operators: !input trusted_operators
   night_enabled: !input night_enabled
+  night_time: !input night_time
   stale_countdown_unlock: !input stale_countdown_unlock
   stale_countdown_window: !input stale_countdown_window
   state_select: !input state_select
@@ -335,7 +345,7 @@ variables:
   now_ts: "{{ now().timestamp() }}"
   event_marker: "{{ expand(last_trigger_sensor) | map(attribute='last_changed') | map('string') | first | default('') }}"
   activity_on: "{{ expand(motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
-  passage_on: "{{ passage_mode_sensor != '' and is_state(passage_mode_sensor, 'on') }}"
+  passage_on: "{{ is_state(passage_mode_sensor, 'on') }}"
   persons_present: >-
     {%- set ns = namespace(present=false) -%}
     {%- for s in expand(presence_entities) -%}
@@ -434,8 +444,8 @@ actions:
     then:
       - variables:
           want_lock: "{{ policy == 'vacant' or resting_lock_bolt }}"
-          want_arm: "{{ policy == 'vacant' or resting_arm_auto_lock }}"
-          want_seconds: "{{ (armed_seconds if policy == 'vacant' else resting_armed_seconds) | int }}"
+          want_arm: "{{ true }}"
+          want_seconds: "{{ armed_seconds | int }}"
           switch_seconds: "{{ state_attr(auto_lock_switch, 'seconds') | int(0) }}"
           need_lock: "{{ want_lock and not is_state(lock_entity, 'locked') }}"
           need_arm: >-

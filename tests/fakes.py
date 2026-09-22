@@ -5,21 +5,37 @@ from __future__ import annotations
 from collections import Counter
 
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.util import dt as dt_util
 
 LOCK = "lock.hytta"
 SWITCH = "switch.hytta_auto_lock"
 TRIGGER = "sensor.hytta_last_trigger"
 OPERATOR = "sensor.hytta_last_operator"
 PASSAGE = "binary_sensor.hytta_passage_mode"
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+class RequestFailed(Exception):
+    """Mirrors custom_components.ttlock.api.RequestFailed: a plain Exception, not a HomeAssistantError."""
+
+
+def _minute_of_day(hhmm: str) -> int:
+    hour, minute = hhmm.split(":")[:2]
+    return int(hour) * 60 + int(minute)
 
 
 class FakeTTLock:
-    """Behaves like the lock + cloud: commands change state unless told to fail."""
+    """Behaves like the lock + cloud: commands change state unless told to fail (silently) or raise."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.calls: list[tuple[str, dict]] = []
+        self.window: dict | None = None                 # the passage schedule the lock holds, as last written
+        self.disarms = 0                                 # configure_autolock(enabled: false) calls; never reset
+        self.helper_at_call: list[float | None] = []    # the passage helper's timestamp at each passage write
+        self.passage_helper_entity: str | None = None   # set by the policy fixture
         self._failures: Counter[str] = Counter()
+        self._raises: Counter[str] = Counter()
         hass.states.async_set(LOCK, "locked")
         hass.states.async_set(SWITCH, "on", {"seconds": 30})
         hass.states.async_set(TRIGGER, "Unknown")
@@ -28,10 +44,14 @@ class FakeTTLock:
         hass.services.async_register("lock", "lock", self._lock)
         hass.services.async_register("lock", "unlock", self._unlock)
         hass.services.async_register("ttlock", "configure_autolock", self._configure_autolock)
+        hass.services.async_register("ttlock", "configure_passage_mode", self._configure_passage_mode)
 
     # ---- commands the automation sends ----
     def _accept(self, name: str, call: ServiceCall) -> bool:
         self.calls.append((name, dict(call.data)))
+        if self._raises[name] > 0:
+            self._raises[name] -= 1
+            raise RequestFailed("API returned: {'errcode': -3002, 'errmsg': 'The gateway is offline. Please check and try again.'}")
         if self._failures[name] > 0:
             self._failures[name] -= 1
             return False
@@ -46,17 +66,50 @@ class FakeTTLock:
             self.hass.states.async_set(LOCK, "unlocked")
 
     async def _configure_autolock(self, call: ServiceCall) -> None:
+        if not call.data.get("enabled"):
+            self.disarms += 1
         if self._accept("ttlock.configure_autolock", call):
             if call.data.get("enabled"):
                 self.hass.states.async_set(SWITCH, "on", {"seconds": int(call.data.get("seconds", 10))})
             else:
                 self.hass.states.async_set(SWITCH, "off", {"seconds": 0})
 
+    async def _configure_passage_mode(self, call: ServiceCall) -> None:
+        if self.passage_helper_entity:
+            state = self.hass.states.get(self.passage_helper_entity)
+            self.helper_at_call.append(float(state.attributes["timestamp"]) if state and "timestamp" in state.attributes else None)
+        if not self._accept("ttlock.configure_passage_mode", call):
+            return
+        if call.data.get("enabled"):
+            self.window = {k: call.data.get(k) for k in ("start_time", "end_time", "days", "auto_unlock", "all_day")}
+        else:
+            self.window = None
+        self.refresh_passage()
+
     def fail(self, service: str, times: int = 1) -> None:
-        """Make the next `times` calls of `service` record but not change state."""
+        """Make the next `times` calls of `service` record but not change state (the cloud accepted, the lock did nothing)."""
         self._failures[service] += times
 
+    def raise_on(self, service: str, times: int = 1) -> None:
+        """Make the next `times` calls of `service` raise like the integration's RequestFailed (the run aborts)."""
+        self._raises[service] += times
+
     # ---- what the physical lock / cloud reports ----
+    def refresh_passage(self) -> None:
+        """Recompute the passage sensor from the held schedule and the clock, as the integration does on every
+        coordinator update (webhook, poll, service call) and never on a timer."""
+        self.hass.states.async_set(PASSAGE, "on" if self._window_active() else "off")
+
+    def _window_active(self) -> bool:
+        if not self.window:
+            return False
+        now = dt_util.now()
+        if WEEKDAYS[now.isoweekday() - 1] not in (self.window.get("days") or []):
+            return False
+        if self.window.get("all_day"):
+            return True
+        return _minute_of_day(self.window["start_time"]) <= now.hour * 60 + now.minute < _minute_of_day(self.window["end_time"])
+
     def event(self, description: str, operator: str | None = None) -> None:
         """A webhook record: the last-operator and last-trigger sensors update."""
         if operator is not None:
@@ -79,6 +132,7 @@ class FakeTTLock:
         self.hass.states.async_set(SWITCH, "on" if on else "off", {"seconds": seconds if on else 0})
 
     def set_passage(self, on: bool) -> None:
+        """Force the sensor regardless of the held schedule (a stale or foreign window)."""
         self.hass.states.async_set(PASSAGE, "on" if on else "off")
 
     # ---- assertions ----
