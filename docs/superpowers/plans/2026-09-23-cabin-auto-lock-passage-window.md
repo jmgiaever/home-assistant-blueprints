@@ -72,7 +72,7 @@ firmware behaviour: `docs/superpowers/spikes/2026-09-22-passage-mode-spike.md`.
 | `tests/test_11_extension.py` | Task 3: extension cadence, midnight reopen, repair after a failed extension (T29, T30b, T36, T39) | new |
 | `tests/test_12_window_failures.py` | Task 4: raise semantics, W ordering, notification projection (T31, T32, T34) | new |
 | `tests/test_13_boot_clear.py` | Task 4: the first tick after a (re)load (T33) | new |
-| `scripts/mutation_check.py` | mutation battery | 2 anchors removed, 14 mutations added (27 total) |
+| `scripts/mutation_check.py` | mutation battery | 2 anchors removed, 15 mutations added (28 total) |
 | `README.md` | user docs | states table, two helpers, inputs, the passage-schedule takeover, the sentinel |
 
 ## Test harness conventions (used by every task)
@@ -1903,12 +1903,39 @@ R0 extends an existing window only when *H* passed *W* and the new end is later;
 tick's extend/repair branch already exists (Task 2); this task pins the whole cadence with tests.
 
 **Files:**
-- Modify: `automation/cabin_auto_lock.yaml` (the `window_due` variable only)
+- Modify: `automation/cabin_auto_lock.yaml` (the window-geometry block and one notification message)
 - Create: `tests/test_11_extension.py`
 
 **Interfaces:**
 - Consumes: Task 2's `extend`, `repair`, `w_none`, `h_now`, `automation_age` variables and the write block.
 - Produces: the final `window_due` with three branches (R1, R0, safety net); R0's is the new one.
+
+- [ ] **Step 0: The geometry block reads the clock at execution time (Task 2 review, minor 1–4)**
+
+Ruling (2026-09-23 02:55): `now_ts` is a trigger-time value; a queued run parked across a minute or day boundary would
+write `start` from the old minute (an inverted window after midnight). The whole geometry block therefore uses one
+execution-time clock `exec_ts`. `repair` requires the sensor to read `off` (an `unavailable` sensor must not cost a
+cloud write every 5 minutes). The "settle pending" message names the sensor. Apply these exact edits to
+`automation/cabin_auto_lock.yaml`:
+
+1. First entry of the window-geometry `variables:` step (before `w_ts`):
+
+```yaml
+      exec_ts: "{{ now().timestamp() }}"
+```
+
+2. `start_ts: "{{ (now_ts // 60 * 60) | int }}"` → `start_ts: "{{ (exec_ts // 60 * 60) | int }}"`
+3. In `end_ts`: `(night_enabled and night_ts > now_ts)` → `(night_enabled and night_ts > exec_ts)`
+4. `repair: "{{ not w_none and not live and now_ts < w_ts }}"` →
+   `repair: "{{ not w_none and is_state(passage_mode_sensor, 'off') and exec_ts < w_ts }}"`
+5. `night_ended_window: "{{ night_enabled and now_ts >= night_ts and w_ts <= night_ts }}"` →
+   `night_ended_window: "{{ night_enabled and exec_ts >= night_ts and w_ts <= night_ts }}"`
+6. In the safety-net branch of `window_due`: `now_ts < h_now` → `exec_ts < h_now` (Step 3 below shows the whole
+   final variable; apply it there).
+7. The "settle pending" message: `"{{ lock_entity }} or its auto-lock switch is unreachable. The door will be secured as soon as the lock is back."` →
+   `"{{ lock_entity }}, its auto-lock switch or its passage-mode sensor is unreachable. The door will be secured as soon as the lock is back."`
+
+Run `uv run pytest -q` after Step 0: still all green (no test observes the difference yet; the new tests below do).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1919,6 +1946,22 @@ Create `tests/test_11_extension.py`:
 
 from .conftest import KITCHEN, LIVING, LOCK_CALL, at, local_ts, open_data, w_ts
 from .fakes import PASSAGE, FakeTTLock
+
+
+async def test_t39b_no_repair_while_the_passage_sensor_is_unavailable(hass, fake: FakeTTLock, policy, clock) -> None:
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    hass.states.async_set(PASSAGE, "unavailable")         # the lock dropped off the gateway mid-stay
+    await hass.async_block_till_done()
+    await clock(11 * MIN)                                 # two safety-net ticks: no cloud writes into the void
+    assert fake.calls == []
+    fake.set_passage(False)                               # back, and the lock lost its window
+    await hass.async_block_till_done()
+    await clock(5 * MIN)                                  # the next tick repairs it once
+    assert [c["enabled"] for c in fake.calls_of("ttlock.configure_passage_mode")] == [True]
+    assert hass.states.get(PASSAGE).state == "on"
 
 MIN = 60
 
@@ -2051,8 +2094,9 @@ ceil(17:00:31 + 60 min) = 18:01.
 Run: `uv run pytest tests/test_11_extension.py -q`
 Expected: `test_t29_*` (both), `test_t30b_*` (its 00:05 motion extension; the 00:00 tick reopen already works) and
 `test_t39_*` (its 15:21 extension) FAIL because R0 never writes (`fake.calls == []` where a write is expected);
-`test_t38_r0_never_opens_*` and `test_t30c_*` pass already (no R0 branch = no R0 write). Paste the four failing
-assertions.
+`test_t38_r0_never_opens_*` and `test_t30c_*` pass already (no R0 branch = no R0 write); `test_t39b_*` FAILS
+before Step 0's `repair` change and passes after it (run it before and after Step 0 and record both). Paste the
+failing assertions.
 
 - [ ] **Step 3: Implement — the R0 branch of `window_due`**
 
@@ -2062,7 +2106,7 @@ Replace the `window_due` variable in the window-geometry block with (the middle 
       window_due: >-
         {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
         {%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and not night_ended_window and extend }}
-        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
+        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and exec_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
         {%- else -%}{{ false }}{%- endif -%}
 ```
 
@@ -2075,7 +2119,7 @@ and T38 still pass, which shows the R0 branch cannot open a window and the R1 br
 
 ```bash
 git add automation/cabin_auto_lock.yaml tests/test_11_extension.py
-git commit -m "feat(cabin-auto-lock): R0 and the safety net extend the window once per slack; the tick repairs (D31, D38)"
+git commit -m "feat(cabin-auto-lock): R0 extends the window once per slack; geometry on the execution clock; no repair while unavailable (D31, D38)"
 ```
 
 ---
@@ -2298,8 +2342,8 @@ In `automation/cabin_auto_lock.yaml`:
 
 ```yaml
       window_failed: >-
-        {{ not w_none and now_ts < w_ts and not live and not is_state(passage_mode_sensor, 'unavailable')
-           and (now_ts - w_changed_ts) >= 30 and automation_age >= 120 }}
+        {{ not w_none and exec_ts < w_ts and not live and not is_state(passage_mode_sensor, 'unavailable')
+           and (exec_ts - w_changed_ts) >= 30 and automation_age >= 120 }}
 ```
 
 4. Insert this block **before** the `# ---- write the window` block:
@@ -2427,8 +2471,11 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "{%- set e = [end_raw_ts, day_end_ts] | min -%}",
      "{%- set e = end_raw_ts -%}"),
     ("drop the night clamp",
-     "{{ ([e, night_ts] | min) if (night_enabled and night_ts > now_ts) else e }}",
+     "{{ ([e, night_ts] | min) if (night_enabled and night_ts > exec_ts) else e }}",
      "{{ e }}"),
+    ("repair while the passage sensor is unavailable",
+     "repair: \"{{ not w_none and is_state(passage_mode_sensor, 'off') and exec_ts < w_ts }}\"",
+     "repair: \"{{ not w_none and not live and exec_ts < w_ts }}\""),
     ("forget W before the clear call (D29)",
      "              - action: ttlock.configure_passage_mode\n"
      "                target:\n"
@@ -2485,7 +2532,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "boot_clear: \"{{ trigger.id == 'safety_net' and automation_age >= 120 and automation_age < 420 }}\"",
      "boot_clear: \"{{ false }}\""),
     ("notify at once instead of after 30 s",
-     "and (now_ts - w_changed_ts) >= 30 and automation_age >= 120 }}",
+     "and (exec_ts - w_changed_ts) >= 30 and automation_age >= 120 }}",
      "and automation_age >= 120 }}"),
     ("write a window that ends before it starts",
      "value_template: \"{{ window_due and end_ts > start_ts }}\"",
@@ -2500,7 +2547,7 @@ block); the script keeps exact whitespace, so copy them from the file if in doub
 - [ ] **Step 2: Run the mutation check**
 
 Run: `uv run python scripts/mutation_check.py`
-Expected: `all 27 mutations killed`. A `SURVIVED` line means a missing test: add the test that kills it (named in the
+Expected: `all 28 mutations killed`. A `SURVIVED` line means a missing test: add the test that kills it (named in the
 amendment §7) before continuing; an `ANCHOR` line means the anchor text drifted: fix the anchor, never the blueprint.
 
 - [ ] **Step 3: README**
@@ -2734,7 +2781,9 @@ failure behaviour decide whether the default slack stays 15 (amendment D31) and 
 ## Appendix A — the complete blueprint after Task 4
 
 The final file is the Task 2 body with:
-1. Task 3's three-branch `window_due` in place of the two-branch one;
+1. Task 3's Step 0 (`exec_ts` first in the geometry block; `start_ts`, the night clamp, `repair`,
+   `night_ended_window` and the tick branch on `exec_ts`; `repair` on the sensor reading `off`; the "settle pending"
+   wording) and its three-branch `window_due` in place of the two-branch one;
 2. Task 4's `w_changed_ts` (in the geometry block after `live:`), `boot_clear` (after `automation_age:`), `window_failed` (after
    `window_due`), the arrival-window notification block (before the write block), `clear_due` with `or boot_clear`,
    and the dismiss block at the end of `actions:`.
@@ -2767,6 +2816,6 @@ anchor is missing, which is the check that the assembly matches.
 | §4.7 scenario 12 (midnight) | 3 | T30b |
 | night rule vs. tick/R0 extension (ruling, fix round 3) | 2, 3 | T30 night-ahead, T30c; mutations "let R0/the tick extend a window the night rule ended" |
 | §5 interface (required sensor, two helpers, slack, removed inputs) | 1, 5 | harness load test, README |
-| §7 mutations | 5 | `scripts/mutation_check.py` (27) |
+| §7 mutations | 5 | `scripts/mutation_check.py` (28) |
 | §8 deploy and battery | 6, 7 | B1–B8 |
 | Base behaviour kept (R0 push, D27 presence, label, explicit lock, night, trusted operators, queued settle guard) | 2 | test_02, test_04, test_06, test_08, test_09 unchanged in intent |
