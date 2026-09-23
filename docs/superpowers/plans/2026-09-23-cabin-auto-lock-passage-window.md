@@ -1629,7 +1629,7 @@ actions:
       repair: "{{ not w_none and not live and now_ts < w_ts }}"
       window_due: >-
         {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
-        {%- else -%}false{%- endif -%}
+        {%- else -%}{{ false }}{%- endif -%}
   # ---- write the window (R1 opens, extends or repairs); W is recorded BEFORE the call (D29) ----
   - if:
       - condition: template
@@ -1850,6 +1850,11 @@ actions:
                     sequence: !input on_vacant
 ```
 
+Ruling (2026-09-23 02:10, Task 2 fix round 1): a bare `false` in a Jinja branch renders as the string `false`,
+which HA's native-type parser cannot turn into a boolean (only `False`/`True` parse), so it is truthy; every
+boolean-valued branch must emit `{{ false }}` / `{{ true }}` (rendered `False`/`True`). Numbers (`0`) and plain
+words (`none`, `vacant`) in the other branches are unaffected. Verified against the engine in the scratch check.
+
 Notes for the implementer:
 - Jinja precedence: in `end_raw_ts` the filter `| round(0, 'ceil')` binds to the parenthesised division before
   `* 60`; keep the parentheses exactly.
@@ -2024,7 +2029,7 @@ Replace the `window_due` variable in the window-geometry block with:
         {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
         {%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and extend }}
         {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and (extend or repair) }}
-        {%- else -%}false{%- endif -%}
+        {%- else -%}{{ false }}{%- endif -%}
 ```
 
 - [ ] **Step 4: Run the whole suite and see it pass**
