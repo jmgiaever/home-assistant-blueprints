@@ -448,6 +448,7 @@ actions:
             value_template: "{{ trigger.id == 'safety_net' }}"
         then:
           - sequence: !input notify_actions
+            continue_on_error: true
   # ---- write the window (R1 opens, extends or repairs; the safety net extends or repairs); W is recorded BEFORE the call (D29) ----
   - if:
       - condition: template
@@ -617,6 +618,7 @@ actions:
                            else ('armed' if (need_arm and not is_state(auto_lock_switch, 'on')) else 'cleared of its passage window') }}.
                         Check the TTLock gateway and cloud.
                   - sequence: !input notify_actions
+                    continue_on_error: true
               - conditions:
                   - condition: template
                     value_template: "{{ not superseded }}"

@@ -90,6 +90,14 @@ DEFAULT_INPUTS: dict = {
 }
 
 
+@pytest.fixture(autouse=True)
+def fixed_wall_clock(freezer):
+    """Every test starts on Wednesday 2026-09-23 14:00 local. The suite must never depend on the real clock:
+    within an hour of midnight the arrival window is clamped to 23:59 and the 00:00 tick reopens it, which
+    changes the call sequences the settle tests assert (found 2026-09-23 at 23:2x harness time)."""
+    freezer.move_to(datetime(2026, 9, 23, 14, 0, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+
+
 @pytest.fixture
 def hass_config_dir(hass_tmp_config_dir: str) -> str:
     """Temp HA config dir with the blueprint installed where HA looks for it."""

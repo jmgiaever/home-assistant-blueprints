@@ -1,6 +1,6 @@
 """Task 3: R0 extends once per slack, never opens; the tick extends/repairs; midnight reopens the clamped window (D31, D38)."""
 
-from .conftest import KITCHEN, LIVING, LOCK_CALL, at, local_ts, open_data, w_ts
+from .conftest import JOACHIM, KITCHEN, LIVING, LOCK_CALL, at, local_ts, open_data, w_ts
 from .fakes import PASSAGE, FakeTTLock
 
 
@@ -41,7 +41,6 @@ async def test_t29_pushes_inside_the_slack_do_not_write_and_the_first_push_past_
 
 
 async def test_t29_presence_pushes_extend_too(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
-    from .conftest import JOACHIM
     freezer.move_to(at(14, 15))
     await policy()
     fake.unlocked_by("unlock by passcode", "Lukas")       # W = 15:19
@@ -114,7 +113,7 @@ async def test_t39_a_failed_extension_is_repaired_by_the_tick_once_the_lock_wind
     assert fake.calls == []
     fake.raise_on("ttlock.configure_passage_mode", times=1)
     await clock(2 * MIN + 30)                             # 15:21:00
-    hass.states.async_set(KITCHEN, "on")                  # H = 16:06:00 > W: extension → the run dies at the call
+    hass.states.async_set(KITCHEN, "on")                  # H = 16:06:01 > W: extension → the run dies at the call
     await hass.async_block_till_done()
     assert len(fake.calls_of("ttlock.configure_passage_mode")) == 1
     assert w_ts(hass) == local_ts(2026, 9, 23, 17, 7)    # H = 16:06:01, end = ceil(17:06:01); W recorded before the call (D29)
@@ -135,5 +134,5 @@ async def test_t39_a_failed_extension_is_repaired_by_the_tick_once_the_lock_wind
     await hass.async_block_till_done()
     assert len(fake.calls_of("ttlock.configure_passage_mode")) == 1
     await clock(5 * MIN)                                  # 16:20:00 tick: not live and now < W → repair
-    assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("16:20", "18:01", "wed")   # H = 17:00:31 from the 16:15:30 motion
+    assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("16:20", "18:01", "wed")   # H = 17:00:01 from the 16:15:00 motion
     assert hass.states.get(PASSAGE).state == "on"

@@ -17,6 +17,9 @@ package = false
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# A test that parks an automation run on a wait (frozen clock) hangs forever in async_block_till_done;
+# a hang is a failure, which also makes the mutation check terminate.
+timeout = 120
 
 [tool.ruff]
 line-length = 120
