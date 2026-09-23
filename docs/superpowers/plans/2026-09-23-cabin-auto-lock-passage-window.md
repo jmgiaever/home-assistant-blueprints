@@ -72,7 +72,7 @@ firmware behaviour: `docs/superpowers/spikes/2026-09-22-passage-mode-spike.md`.
 | `tests/test_11_extension.py` | Task 3: extension cadence, midnight reopen, repair after a failed extension (T29, T30b, T36, T39) | new |
 | `tests/test_12_window_failures.py` | Task 4: raise semantics, W ordering, notification projection (T31, T32, T34) | new |
 | `tests/test_13_boot_clear.py` | Task 4: the first tick after a (re)load (T33) | new |
-| `scripts/mutation_check.py` | mutation battery | 2 anchors removed, 12 mutations added (23 total) |
+| `scripts/mutation_check.py` | mutation battery | 2 anchors removed, 14 mutations added (27 total) |
 | `README.md` | user docs | states table, two helpers, inputs, the passage-schedule takeover, the sentinel |
 
 ## Test harness conventions (used by every task)
@@ -1628,9 +1628,10 @@ actions:
       today_key: "{{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][now().isoweekday() - 1] }}"
       extend: "{{ h_now > w_ts and end_ts > w_ts }}"
       repair: "{{ not w_none and not live and now_ts < w_ts }}"
+      night_ended_window: "{{ night_enabled and now_ts >= night_ts and w_ts <= night_ts }}"
       window_due: >-
         {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
-        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and (extend or repair) }}
+        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
         {%- else -%}{{ false }}{%- endif -%}
   # ---- write the window (R1 opens, extends or repairs; the safety net extends or repairs); W is recorded BEFORE the call (D29) ----
   - if:
@@ -1864,6 +1865,13 @@ vacate that clears the window or an unlock that opens one, and a trigger-time sn
 the whole-branch review: `h_ts`, `now_ts` and `activity_on` in `settle_due` and in the push condition are still
 trigger-time values (pre-existing in the base design).
 
+Ruling (2026-09-23 02:35, Task 2 fix round 3): at the night minute the night clamp on `end_ts` lapses in the same
+instant R4 fires; a safety-net tick coinciding with it (any night time on a 5-minute boundary) would extend the window
+R4 is about to end. `night_ended_window` = night enabled, the night time has come, and the recorded W ends at or
+before it; the tick (and, from Task 3, R0) never write while it holds. R1 stays ungated: a credentialed unlock after
+the night lock re-occupies with a window clamped to 23:59 (D30). The guard also stops a rewrite after a night vacate
+that died at the bolt (W kept), where the firmware has already locked at W.
+
 Notes for the implementer:
 - Jinja precedence: in `end_raw_ts` the filter `| round(0, 'ceil')` binds to the parenthesised division before
   `* 60`; keep the parentheses exactly.
@@ -1909,7 +1917,7 @@ Create `tests/test_11_extension.py`:
 ```python
 """Task 3: R0 extends once per slack, never opens; the tick extends/repairs; midnight reopens the clamped window (D31, D38)."""
 
-from .conftest import KITCHEN, LIVING, at, local_ts, open_data, w_ts
+from .conftest import KITCHEN, LIVING, LOCK_CALL, at, local_ts, open_data, w_ts
 from .fakes import PASSAGE, FakeTTLock
 
 MIN = 60
@@ -1975,6 +1983,22 @@ async def test_t30b_after_the_2359_clamp_the_next_day_reopens_the_window(hass, f
                                                              open_data("00:05", "01:06", "thu")]
 
 
+async def test_t30c_r0_and_the_tick_never_extend_a_window_the_night_rule_ended(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
+    freezer.move_to(at(22, 20))
+    await policy(night_enabled=True, night_time="23:00:00")   # 22:23:30
+    fake.unlocked_by("unlock by passcode", "Lukas")       # W clamped to 23:00
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    fake.raise_on("lock.lock", times=1)                   # the night vacate dies at the bolt: W is kept
+    await clock(37 * MIN)                                 # 23:00:30: R4 ran and died; the coincident tick wrote nothing
+    assert fake.calls == [LOCK_CALL]
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 0)
+    hass.states.async_set(KITCHEN, "on")                  # H = 23:45:31 > W and the 23:59 clamp > W: extend would be true
+    await hass.async_block_till_done()
+    await clock(5 * MIN)                                  # the 23:05 tick
+    assert fake.calls == [LOCK_CALL]                      # neither R0 nor the tick reopened a window the night rule ended
+
+
 async def test_t39_a_failed_extension_is_repaired_by_the_tick_once_the_lock_window_ended(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
     freezer.move_to(at(14, 15))
     await policy(passage_slack=60)                        # 14:18:30; W = ceil(15:03:31 + 60 min) = 16:04
@@ -2027,7 +2051,8 @@ ceil(17:00:31 + 60 min) = 18:01.
 Run: `uv run pytest tests/test_11_extension.py -q`
 Expected: `test_t29_*` (both), `test_t30b_*` (its 00:05 motion extension; the 00:00 tick reopen already works) and
 `test_t39_*` (its 15:21 extension) FAIL because R0 never writes (`fake.calls == []` where a write is expected);
-`test_t38_r0_never_opens_*` passes already. Paste the four failing assertions.
+`test_t38_r0_never_opens_*` and `test_t30c_*` pass already (no R0 branch = no R0 write). Paste the four failing
+assertions.
 
 - [ ] **Step 3: Implement — the R0 branch of `window_due`**
 
@@ -2036,8 +2061,8 @@ Replace the `window_due` variable in the window-geometry block with (the middle 
 ```yaml
       window_due: >-
         {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
-        {%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and extend }}
-        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and (extend or repair) }}
+        {%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and not night_ended_window and extend }}
+        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
         {%- else -%}{{ false }}{%- endif -%}
 ```
 
@@ -2390,8 +2415,14 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "extend: \"{{ h_now > w_ts and end_ts > w_ts }}\"",
      "extend: \"{{ end_ts > w_ts }}\""),
     ("let R0 open a window after a settle",
-     "{%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and extend }}",
+     "{%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and not night_ended_window and extend }}",
      "{%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ w_none or extend }}"),
+    ("let R0 extend a window the night rule ended",
+     "{{ not w_none and not night_ended_window and extend }}",
+     "{{ not w_none and extend }}"),
+    ("let the tick extend a window the night rule ended",
+     "and not w_none and not night_ended_window and (extend or repair) }}",
+     "and not w_none and (extend or repair) }}"),
     ("drop the 23:59 clamp",
      "{%- set e = [end_raw_ts, day_end_ts] | min -%}",
      "{%- set e = end_raw_ts -%}"),
@@ -2469,7 +2500,7 @@ block); the script keeps exact whitespace, so copy them from the file if in doub
 - [ ] **Step 2: Run the mutation check**
 
 Run: `uv run python scripts/mutation_check.py`
-Expected: `all 25 mutations killed`. A `SURVIVED` line means a missing test: add the test that kills it (named in the
+Expected: `all 27 mutations killed`. A `SURVIVED` line means a missing test: add the test that kills it (named in the
 amendment §7) before continuing; an `ANCHOR` line means the anchor text drifted: fix the anchor, never the blueprint.
 
 - [ ] **Step 3: README**
@@ -2734,7 +2765,8 @@ anchor is missing, which is the check that the assembly matches.
 | §4.4 failed clear keeps W / silent clear notifies | 4 | T32 ×2 |
 | §4.6 boot clear, D36 | 4 | T33 ×3; mutation "drop the boot clear" |
 | §4.7 scenario 12 (midnight) | 3 | T30b |
+| night rule vs. tick/R0 extension (ruling, fix round 3) | 2, 3 | T30 night-ahead, T30c; mutations "let R0/the tick extend a window the night rule ended" |
 | §5 interface (required sensor, two helpers, slack, removed inputs) | 1, 5 | harness load test, README |
-| §7 mutations | 5 | `scripts/mutation_check.py` (25) |
+| §7 mutations | 5 | `scripts/mutation_check.py` (27) |
 | §8 deploy and battery | 6, 7 | B1–B8 |
 | Base behaviour kept (R0 push, D27 presence, label, explicit lock, night, trusted operators, queued settle guard) | 2 | test_02, test_04, test_06, test_08, test_09 unchanged in intent |
