@@ -2273,7 +2273,7 @@ Create `tests/test_13_boot_clear.py`:
 ```python
 """Task 4: after an HA start the first settle ends the window unconditionally, once; deferred while unreachable (D36)."""
 
-from homeassistant.core import CoreState
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.util import dt as dt_util
 
 from .conftest import CLEAR, PASSAGE_HELPER, set_helper, w_is_none, w_ts
@@ -2341,12 +2341,11 @@ async def test_t33_the_boot_clear_is_deferred_while_the_lock_is_unreachable(hass
 
 
 async def test_t33_an_ha_start_marks_the_helper_and_the_first_settle_clears(hass, fake: FakeTTLock, policy, clock) -> None:
-    """The homeassistant start trigger fires only while HA is starting: load the automation the way a booting HA does."""
-    hass.set_state(CoreState.starting)
-    try:
-        await policy(grace=False)
-    finally:
-        hass.set_state(CoreState.running)
+    """The homeassistant start trigger fires on the started event (a boot fires it once, a reload never)."""
+    await policy(grace=False)
+    assert not has_boot_mark(hass)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)      # what a booting HA fires once every component is up
+    await hass.async_block_till_done()
     assert has_boot_mark(hass)                            # the ha_start run recorded the mark
     await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
     await hass.async_block_till_done()
@@ -2366,9 +2365,8 @@ async def test_t33_a_plain_load_leaves_no_mark_and_clears_nothing(hass, fake: Fa
     assert fake.calls == []                               # nothing pending after a plain load
 ```
 
-Ruling (03:45): an automation re-added after `automation.turn_off` restores its "off" state, so the start-trigger check
-loads the automation under `CoreState.starting` from the outset instead. If that still breaks the fixture, report the
-output (fallback: keep the mark-based tests, drop the start-trigger one).
+Ruling (03:50): HA 2026.8's `homeassistant: start` trigger listens for `EVENT_HOMEASSISTANT_STARTED` on the bus
+(not for the core state), so the test fires that event after a normal load; a reload never fires it.
 
 - [ ] **Step 2: Run the new tests and see them fail**
 
