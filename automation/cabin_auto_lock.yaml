@@ -392,26 +392,28 @@ actions:
   # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
   #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
   - variables:
+      exec_ts: "{{ now().timestamp() }}"
       w_ts: "{{ state_attr(passage_helper, 'timestamp') | float(0) }}"
       w_none: "{{ w_ts < 978307200 }}"
       live: "{{ is_state(passage_mode_sensor, 'on') }}"
       h_now: "{{ state_attr(vacancy_helper, 'timestamp') | float(0) }}"
-      start_ts: "{{ (now_ts // 60 * 60) | int }}"
+      start_ts: "{{ (exec_ts // 60 * 60) | int }}"
       end_raw_ts: "{{ (((h_now + passage_slack * 60) / 60) | round(0, 'ceil') * 60) | int }}"
       day_end_ts: "{{ today_at('23:59:00').timestamp() | int }}"
       night_ts: "{{ today_at(night_time).timestamp() | int }}"
       end_ts: >-
         {%- set e = [end_raw_ts, day_end_ts] | min -%}
-        {{ ([e, night_ts] | min) if (night_enabled and night_ts > now_ts) else e }}
+        {{ ([e, night_ts] | min) if (night_enabled and night_ts > exec_ts) else e }}
       start_hhmm: "{{ start_ts | timestamp_custom('%H:%M', true) }}"
       end_hhmm: "{{ end_ts | timestamp_custom('%H:%M', true) }}"
       today_key: "{{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][now().isoweekday() - 1] }}"
       extend: "{{ h_now > w_ts and end_ts > w_ts }}"
-      repair: "{{ not w_none and not live and now_ts < w_ts }}"
-      night_ended_window: "{{ night_enabled and now_ts >= night_ts and w_ts <= night_ts }}"
+      repair: "{{ not w_none and is_state(passage_mode_sensor, 'off') and exec_ts < w_ts }}"
+      night_ended_window: "{{ night_enabled and exec_ts >= night_ts and w_ts <= night_ts }}"
       window_due: >-
         {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
-        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
+        {%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and not night_ended_window and extend }}
+        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and exec_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
         {%- else -%}{{ false }}{%- endif -%}
   # ---- write the window (R1 opens, extends or repairs; the safety net extends or repairs); W is recorded BEFORE the call (D29) ----
   - if:
@@ -479,7 +481,7 @@ actions:
                 data:
                   notification_id: "{{ notification_id }}"
                   title: "Cabin auto-lock: settle pending"
-                  message: "{{ lock_entity }} or its auto-lock switch is unreachable. The door will be secured as soon as the lock is back."
+                  message: "{{ lock_entity }}, its auto-lock switch or its passage-mode sensor is unreachable. The door will be secured as soon as the lock is back."
         default:
           - if:
               - condition: template
