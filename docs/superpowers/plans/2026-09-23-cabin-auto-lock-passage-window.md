@@ -2480,8 +2480,30 @@ evidence". Two old mutations lost their anchors (the passage gate and `rest()` r
 new ones cover the window rules.
 
 **Files:**
+- Modify: `automation/cabin_auto_lock.yaml` (Step 0: two `continue_on_error` lines)
+- Modify: `tests/test_11_extension.py` (Step 0: comment arithmetic, one import)
 - Modify: `scripts/mutation_check.py` (the `MUTATIONS` list only)
 - Modify: `README.md` (the cabin auto-lock section)
+
+- [ ] **Step 0: Review follow-ups (Task 3 minors 1–2, Task 4 minor 1)**
+
+1. In `automation/cabin_auto_lock.yaml`, both `- sequence: !input notify_actions` steps (one in the arrival-window
+   notification block, one in the "could not secure" branch) get `continue_on_error: true` on the following line,
+   aligned with `sequence:`. Reason: the arrival-window block runs before the repair attempt, so a user notify action
+   that raises a `HomeAssistantError` (a removed mobile app, a wrong service name) must not abort the run ahead of the
+   retry on every tick. Example:
+
+```yaml
+          - sequence: !input notify_actions
+            continue_on_error: true
+```
+
+2. In `tests/test_11_extension.py`: move `from .conftest import JOACHIM` out of `test_t29_presence_pushes_extend_too`
+   into the module import line (`from .conftest import JOACHIM, KITCHEN, LIVING, LOCK_CALL, at, local_ts, open_data, w_ts`);
+   in `test_t39_*` correct the two comments whose arithmetic is 30 s off: the motion comment reading `H = 16:06:00`
+   becomes `H = 16:06:01`, and the final assertion's comment `# H = 17:00:31 from the 16:15:30 motion` becomes
+   `# H = 17:00:01 from the 16:15:00 motion` (the `2 * MIN + 30` step moved the clock onto the whole minute).
+   No assertion values change. Run `uv run pytest tests/test_11_extension.py -q`: still green.
 
 - [ ] **Step 1: Replace the `MUTATIONS` list**
 
@@ -2692,7 +2714,7 @@ Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.
 uv run ruff check .
 uv run pytest -q
 uv run python scripts/mutation_check.py
-git add scripts/mutation_check.py README.md
+git add automation/cabin_auto_lock.yaml tests/test_11_extension.py scripts/mutation_check.py README.md
 git commit -m "test(cabin-auto-lock): mutation battery for the passage window; docs: README for two helpers and the takeover"
 ```
 
