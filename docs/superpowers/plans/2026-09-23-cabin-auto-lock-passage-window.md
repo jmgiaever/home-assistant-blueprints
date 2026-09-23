@@ -2340,17 +2340,9 @@ async def test_t33_the_boot_clear_is_deferred_while_the_lock_is_unreachable(hass
     assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]
 
 
-async def test_t33_a_reload_does_not_clear_but_an_ha_start_marks_the_helper(hass, fake: FakeTTLock, policy, clock) -> None:
-    """The homeassistant start trigger fires only while HA is starting: a reload (the harness default) leaves no mark."""
-    await policy(grace=False)
-    assert w_is_none(hass) and not has_boot_mark(hass)
-    await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
-    await hass.async_block_till_done()
-    fake.reset_calls()
-    await clock(9 * MIN)
-    assert fake.calls == []                               # nothing pending after a plain reload
-    await hass.services.async_call("automation", "turn_off", {"entity_id": "automation.hytta_auto_lock_policy"}, blocking=True)
-    hass.set_state(CoreState.starting)                    # now load it the way a booting HA does
+async def test_t33_an_ha_start_marks_the_helper_and_the_first_settle_clears(hass, fake: FakeTTLock, policy, clock) -> None:
+    """The homeassistant start trigger fires only while HA is starting: load the automation the way a booting HA does."""
+    hass.set_state(CoreState.starting)
     try:
         await policy(grace=False)
     finally:
@@ -2362,10 +2354,21 @@ async def test_t33_a_reload_does_not_clear_but_an_ha_start_marks_the_helper(hass
     await clock(9 * MIN)
     assert fake.calls == [CLEAR]
     assert w_is_none(hass)
+
+
+async def test_t33_a_plain_load_leaves_no_mark_and_clears_nothing(hass, fake: FakeTTLock, policy, clock) -> None:
+    await policy(grace=False)                             # the harness default: HA is running, as after a reload
+    assert w_is_none(hass) and not has_boot_mark(hass)
+    await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    await clock(9 * MIN)
+    assert fake.calls == []                               # nothing pending after a plain load
 ```
 
-If `hass.set_state(CoreState.starting)` makes the fixture's setup fail in this HA version, report the output (the
-controller rules on the fallback: keep the three mark-based tests and drop the start-trigger half).
+Ruling (03:45): an automation re-added after `automation.turn_off` restores its "off" state, so the start-trigger check
+loads the automation under `CoreState.starting` from the outset instead. If that still breaks the fixture, report the
+output (fallback: keep the mark-based tests, drop the start-trigger one).
 
 - [ ] **Step 2: Run the new tests and see them fail**
 
@@ -2373,7 +2376,7 @@ Run: `uv run pytest tests/test_12_window_failures.py tests/test_13_boot_clear.py
 Expected RED: `test_t31_*` (both: no notification is ever created, `[] != [WINDOW_NOTIFICATION]`),
 `test_t33_the_first_settle_*` passes by accident (the sensor is on, so `clear_due` holds) — note it,
 `test_t33_the_boot_clear_is_unconditional` FAILS (`[] != [CLEAR]`), `test_t33_*_deferred_*` FAILS (no clear when
-the lock returns), `test_t33_a_reload_*` FAILS (no mark is recorded), `test_t32_*` (both) and `test_t34_*` PASS
+the lock returns), `test_t33_an_ha_start_*` FAILS (no mark is recorded), `test_t33_a_plain_load_*` passes, `test_t32_*` (both) and `test_t34_*` PASS
 already (Task 2 implemented the ordering). Paste the failing assertions.
 
 - [ ] **Step 3: Implement**
@@ -2890,7 +2893,7 @@ anchor is missing, which is the check that the assembly matches.
 | §4.4 arrival-window notification, D37 (dismiss only after a stale window resolves) | 4 | T31 ×2, exact dismiss lists in test_09; mutations "notify at once instead of after 30 s", "dismiss the window notification on every settle or tick" |
 | §4.4 failed extension → tick repairs | 3 | T39 |
 | §4.4 failed clear keeps W / silent clear notifies | 4 | T32 ×2 |
-| §4.6 boot clear, D36 (amended: keyed to an HA start via the boot mark; deferred while unreachable) | 4 | T33 ×4; mutation "drop the boot clear" |
+| §4.6 boot clear, D36 (amended: keyed to an HA start via the boot mark; deferred while unreachable) | 4 | T33 ×5; mutation "drop the boot clear" |
 | §4.7 scenario 12 (midnight) | 3 | T30b |
 | night rule vs. tick/R0 extension (ruling, fix round 3) | 2, 3 | T30 night-ahead, T30c; mutations "let R0/the tick extend a window the night rule ended" |
 | §5 interface (required sensor, two helpers, slack, removed inputs) | 1, 5 | harness load test, README |
