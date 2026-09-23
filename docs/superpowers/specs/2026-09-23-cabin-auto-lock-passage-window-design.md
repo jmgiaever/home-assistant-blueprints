@@ -166,8 +166,9 @@ first, and the safety net covers a missed one).
   retries. If the clear fails for good and HA dies later, a stale window remains on that weekday: a credentialed unlock
   during `[start, W]` on that weekday stays open until *W*. Bounded hole, ≤ the window's length, one weekday.
 - **Stuck clear (I3):** when a settle is older than 5 min (`exec_ts ≥ H + 300`) and the sensor still reads `on` with
-  *W* recorded, a settle-id notification "could not end the passage window" is created before the retry
-  (`notify_actions` from the tick); the next successful settle dismisses it (D26).
+  *W* recorded — and the settle is not merely blocked: the vacancy helper is readable and no activity sensor is `on`
+  — a settle-id notification "could not end the passage window" is created before the retry (`notify_actions` from
+  the tick); the next successful settle dismisses it (D26).
 - The "settle pending" branch adds the passage sensor to the unreachable check (it shares the integration's
   availability).
 - Upstream follow-up (not depended on): a PR to `hass-ttlock` deriving `RequestFailed` from `HomeAssistantError`

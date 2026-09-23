@@ -131,3 +131,28 @@ async def test_t32_a_persistently_raising_clear_is_reported_after_five_minutes(h
     await clock(5 * MIN)                                  # the 15:15 tick: the clear succeeds; the notification goes
     assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
     assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]
+
+
+async def test_t32_a_blocked_settle_is_not_a_stuck_clear_missing_helper(hass, fake: FakeTTLock, policy, clock, notifications, hooks) -> None:
+    """A settle the missing vacancy helper blocks is not a stuck clear: no notification (fix round 1)."""
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    hass.states.async_remove("input_datetime.hytta_vacancy")
+    await hass.async_block_till_done()
+    notifications["create"].clear()
+    await clock(20 * MIN)
+    assert notifications["create"] == [] and hooks["notify"] == []
+
+
+async def test_t32_a_blocked_settle_is_not_a_stuck_clear_activity_on(hass, fake: FakeTTLock, policy, clock, notifications, hooks) -> None:
+    """A settle a living-area sensor still `on` blocks is not a stuck clear: no notification (fix round 1)."""
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    hass.states.async_set(KITCHEN, "on")                  # held on, past H + 5 min
+    await hass.async_block_till_done()
+    notifications["create"].clear()
+    await clock(55 * MIN)
+    assert notifications["create"] == [] and hooks["notify"] == []
+    assert hass.states.get(PASSAGE).state == "on"
