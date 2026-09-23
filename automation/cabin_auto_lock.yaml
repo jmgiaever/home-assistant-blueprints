@@ -396,6 +396,9 @@ actions:
       w_ts: "{{ state_attr(passage_helper, 'timestamp') | float(0) }}"
       w_none: "{{ w_ts < 978307200 }}"
       live: "{{ is_state(passage_mode_sensor, 'on') }}"
+      w_changed_ts: "{{ expand(passage_helper) | map(attribute='last_changed') | map('as_timestamp') | first | default(0) }}"
+      window_stale: "{{ not w_none and not live }}"
+      boot_pending: "{{ w_ts > 950000000 and w_ts < 978307200 }}"
       h_now: "{{ state_attr(vacancy_helper, 'timestamp') | float(0) }}"
       start_ts: "{{ (exec_ts // 60 * 60) | int }}"
       end_raw_ts: "{{ (((h_now + passage_slack * 60) / 60) | round(0, 'ceil') * 60) | int }}"
@@ -415,6 +418,36 @@ actions:
         {%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and not night_ended_window and extend }}
         {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and exec_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
         {%- else -%}{{ false }}{%- endif -%}
+      window_failed: >-
+        {{ not w_none and exec_ts < w_ts and not live and not is_state(passage_mode_sensor, 'unavailable')
+           and (exec_ts - w_changed_ts) >= 30 and automation_age >= 120 }}
+  # ---- HA start: record the boot mark so the first settle ends whatever window the lock still holds (D36) ----
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'ha_start' and w_none }}"
+    then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "{{ passage_helper }}"
+        data:
+          datetime: "2000-07-01 00:00:00"
+  # ---- arrival-window failure: a lazy projection, evaluated before the attempt (D37) ----
+  - if:
+      - condition: template
+        value_template: "{{ window_failed }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: "{{ window_notification_id }}"
+          title: "Cabin auto-lock: arrival window failed"
+          message: >-
+            The passage window for {{ lock_entity }} could not be written (gateway or cloud). The door
+            auto-locks after every unlock until it succeeds; retrying every 5 minutes and on every unlock.
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'safety_net' }}"
+        then:
+          - sequence: !input notify_actions
   # ---- write the window (R1 opens, extends or repairs; the safety net extends or repairs); W is recorded BEFORE the call (D29) ----
   - if:
       - condition: template
@@ -467,9 +500,9 @@ actions:
       - variables:
           want_lock: "{{ policy == 'vacant' or resting_lock_bolt }}"
           need_lock: "{{ want_lock and not is_state(lock_entity, 'locked') }}"
-          clear_due: "{{ not w_none or live }}"
+          clear_due: "{{ not w_none or live or boot_pending }}"
           need_arm: "{{ is_state(auto_lock_switch, 'off') }}"
-          pending_work: "{{ need_lock or need_arm or not w_none or live }}"
+          pending_work: "{{ need_lock or need_arm or not w_none or live or boot_pending }}"
       - choose:
           - conditions:
               - condition: template
@@ -633,3 +666,13 @@ actions:
                     sequence: !input on_resting
                   - conditions: "{{ label == 'vacant' }}"
                     sequence: !input on_vacant
+  # ---- arrival-window failure: dismiss once a stale window is live again or forgotten (D37) ----
+  - if:
+      - condition: template
+        value_template: >-
+          {{ window_stale
+             and (is_state(passage_mode_sensor, 'on') or (state_attr(passage_helper, 'timestamp') | float(0)) < 978307200) }}
+    then:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: "{{ window_notification_id }}"
