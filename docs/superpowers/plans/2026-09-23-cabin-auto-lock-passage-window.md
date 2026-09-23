@@ -83,7 +83,10 @@ firmware behaviour: `docs/superpowers/spikes/2026-09-22-passage-mode-spike.md`.
 - `policy()` (conftest) aligns the frozen clock to **M0:30.123456** of the current 5-minute block, sets *H* := now and
   *W* := none, sets up the automation, advances 3 min of grace (`grace=True`), resets the label to `vacant` and clears
   the fake's calls. After `policy()` the next safety-net tick is 90 s away, then every 5 min.
-- Fixed wall-clock tests call `freezer.move_to(at(14, 15))` **before** `await policy()`; `at(h, m)` is
+- An autouse fixture `fixed_wall_clock` (conftest) moves every test to Wednesday 2026-09-23 14:00 local before
+  anything else: the suite must never depend on the real clock (within an hour of midnight the arrival window is
+  clamped to 23:59 and the 00:00 tick reopens it, which changes the settle tests' call sequences; found at Task 5,
+  ruling 2026-09-23 08:30). Tests that need another time call `freezer.move_to(at(h, m))` **before** `await policy()`; `at(h, m)` is
   `datetime(2026, 9, 23, h, m, 30, 123456, tzinfo=dt_util.DEFAULT_TIME_ZONE)` (a Wednesday; `policy()` keeps the
   minute when it is a multiple of 5). After the grace the clock reads `14:18:30.123456`; an unlock then gives
   *H* = 15:03:31, `end` = 15:19:00, `start` = 14:18, `days` = `["wed"]`.
@@ -2603,7 +2606,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "                timeout: \"00:00:10\"\n"
      "                continue_on_timeout: true\n"),
     ("skip ending the window at a settle",
-     "clear_due: \"{{ not w_none or live or boot_clear }}\"",
+     "clear_due: \"{{ not w_none or live or boot_pending }}\"",
      "clear_due: \"{{ false }}\""),
     ("let R5 ignore the passage sensor",
      "and is_state(passage_mode_sensor, 'on') and previous_was_unlock",
@@ -2707,6 +2710,14 @@ overwritten; the lock holds one schedule.
 Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md` and
 `docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1).
 ```
+
+- [ ] **Step 3b: Hangs are failures (ruling 2026-09-23 14:10)**
+
+A mutant that writes an inverted window (for example "drop the 23:59 clamp" at 23:43) leaves the fake's sensor off,
+parks the run on its 10 s `wait_template`, and the test's `async_block_till_done()` then waits forever on the frozen
+clock: the mutation battery never terminated. `pyproject.toml` gets `timeout = 120` under `[tool.pytest.ini_options]`
+(pytest-timeout ships with the harness) and `run_suite()` in `scripts/mutation_check.py` passes `timeout=1800` to
+`subprocess.run`, returning 1 on `TimeoutExpired`. Both belong in this task's commit.
 
 - [ ] **Step 4: Full verification and commit**
 
