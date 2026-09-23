@@ -676,8 +676,8 @@ git commit -m "test(cabin-auto-lock): harness for passage-window occupancy (fake
 
 **Why:** amendment §4.1–4.3, D28, D29 (write order), D30 (geometry), D32 (never disarm), D33 (resting policy = bolt
 only), D34 (sensor never suppresses a settle), D35 (R5 guard). After this task the blueprint has the new occupancy
-model with the R1 write path only; Task 3 adds R0/tick extension and repair, Task 4 the failure projection and boot
-clear.
+model with the R1 write path and the safety-net repair/extension; Task 3 adds the R0 extension, Task 4 the failure
+projection and boot clear.
 
 **Files:**
 - Modify: `automation/cabin_auto_lock.yaml` (everything below the `input:` section)
@@ -688,9 +688,10 @@ clear.
 
 **Interfaces:**
 - Consumes: Task 1's fake and fixtures; the `input_datetime.set_datetime` service (`timestamp:` and `datetime:` forms).
-- Produces: blueprint variables `w_ts`, `w_none`, `live`, `h_now`, `start_ts`, `end_ts`, `start_hhmm`, `end_hhmm`,
-  `today_key`, `extend`, `repair`, `window_due`; the window-write action block; the clear block inside the apply
-  default branch (`clear_due`); `need_arm` = switch off only; R5 on `is_state(passage_mode_sensor, 'on')`.
+- Produces: action-level variables `w_ts`, `w_none`, `live` (read at execution time, never at trigger time),
+  `h_now`, `start_ts`, `end_ts`, `start_hhmm`, `end_hhmm`, `today_key`, `extend`, `repair`, `window_due` (R1 and
+  safety-net branches); the window-write action block; the clear block inside the apply default branch
+  (`clear_due`); `need_arm` = switch off only; R5 on `is_state(passage_mode_sensor, 'on')`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -758,7 +759,7 @@ async def test_t30_no_window_when_the_end_would_not_be_after_the_start(hass, fak
 async def test_t30_night_time_ahead_clamps_the_window_and_night_clears_it(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
     freezer.move_to(at(22, 20))
     await policy(night_enabled=True, night_time="23:00:00")   # 22:23:30
-    fake.event("unlock by passcode", operator="Lukas")
+    fake.unlocked_by("unlock by passcode", "Lukas")       # the door is open during the stay
     await hass.async_block_till_done()
     assert fake.calls_of("ttlock.configure_passage_mode") == [open_data("22:23", "23:00", "wed")]
     assert w_ts(hass) == local_ts(2026, 9, 23, 23, 0)
@@ -1562,10 +1563,6 @@ variables:
   now_ts: "{{ now().timestamp() }}"
   event_marker: "{{ expand(last_trigger_sensor) | map(attribute='last_changed') | map('string') | first | default('') }}"
   activity_on: "{{ expand(motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
-  # ---- the window HA last wrote (D29): W = the passage helper; before 2001-01-01 means none ----
-  w_ts: "{{ state_attr(passage_helper, 'timestamp') | float(0) }}"
-  w_none: "{{ w_ts < 978307200 }}"
-  live: "{{ is_state(passage_mode_sensor, 'on') }}"
   persons_present: >-
     {%- set ns = namespace(present=false) -%}
     {%- for s in expand(presence_entities) -%}
@@ -1612,8 +1609,12 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ push_ts }}"
-  # ---- window geometry (D30), evaluated after the push ----
+  # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
+  #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
   - variables:
+      w_ts: "{{ state_attr(passage_helper, 'timestamp') | float(0) }}"
+      w_none: "{{ w_ts < 978307200 }}"
+      live: "{{ is_state(passage_mode_sensor, 'on') }}"
       h_now: "{{ state_attr(vacancy_helper, 'timestamp') | float(0) }}"
       start_ts: "{{ (now_ts // 60 * 60) | int }}"
       end_raw_ts: "{{ (((h_now + passage_slack * 60) / 60) | round(0, 'ceil') * 60) | int }}"
@@ -1629,8 +1630,9 @@ actions:
       repair: "{{ not w_none and not live and now_ts < w_ts }}"
       window_due: >-
         {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
+        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and (extend or repair) }}
         {%- else -%}{{ false }}{%- endif -%}
-  # ---- write the window (R1 opens, extends or repairs); W is recorded BEFORE the call (D29) ----
+  # ---- write the window (R1 opens, extends or repairs; the safety net extends or repairs); W is recorded BEFORE the call (D29) ----
   - if:
       - condition: template
         value_template: "{{ window_due and end_ts > start_ts }}"
@@ -1855,6 +1857,13 @@ which HA's native-type parser cannot turn into a boolean (only `False`/`True` pa
 boolean-valued branch must emit `{{ false }}` / `{{ true }}` (rendered `False`/`True`). Numbers (`0`) and plain
 words (`none`, `vacant`) in the other branches are unaffected. Verified against the engine in the scratch check.
 
+Ruling (2026-09-23 02:25, Task 2 fix round 2): `w_ts`, `w_none` and `live` are action-level variables (read when the
+run executes), never automation-level ones (read when the run triggers): in queued mode a run can wait behind a
+vacate that clears the window or an unlock that opens one, and a trigger-time snapshot would make it write nothing
+(or the wrong thing). Same hazard class as the lock-event marker guard (base final review I4). Residual, parked for
+the whole-branch review: `h_ts`, `now_ts` and `activity_on` in `settle_due` and in the push condition are still
+trigger-time values (pre-existing in the base design).
+
 Notes for the implementer:
 - Jinja precedence: in `end_raw_ts` the filter `| round(0, 'ceil')` binds to the parenthesised division before
   `* 60`; keep the parentheses exactly.
@@ -1879,11 +1888,11 @@ git commit -m "feat(cabin-auto-lock): occupied = a passage window in the lock; a
 
 ---
 
-### Task 3: R0 and the safety net extend the window; repair after a failed extension
+### Task 3: R0 extends the window; repair after a failed extension
 
 **Why:** amendment §4.2 (write rule, callers table), D31 (cadence), D38 (rate by structure), scenario 12 (midnight).
 R0 extends an existing window only when *H* passed *W* and the new end is later; it never opens one. The 5-minute
-tick extends or repairs while the cabin is occupied (`now < H`).
+tick's extend/repair branch already exists (Task 2); this task pins the whole cadence with tests.
 
 **Files:**
 - Modify: `automation/cabin_auto_lock.yaml` (the `window_due` variable only)
@@ -1891,7 +1900,7 @@ tick extends or repairs while the cabin is occupied (`now < H`).
 
 **Interfaces:**
 - Consumes: Task 2's `extend`, `repair`, `w_none`, `h_now`, `automation_age` variables and the write block.
-- Produces: the final `window_due` with three branches (R1, R0, safety net).
+- Produces: the final `window_due` with three branches (R1, R0, safety net); R0's is the new one.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2016,13 +2025,13 @@ ceil(17:00:31 + 60 min) = 18:01.
 - [ ] **Step 2: Run the new tests and see the right ones fail**
 
 Run: `uv run pytest tests/test_11_extension.py -q`
-Expected: `test_t29_*` (both), `test_t30b_*` and `test_t39_*` FAIL because R0 and the tick never write
-(`fake.calls == []` where a write is expected); `test_t38_r0_never_opens_*` passes already. Paste the four failing
-assertions.
+Expected: `test_t29_*` (both), `test_t30b_*` (its 00:05 motion extension; the 00:00 tick reopen already works) and
+`test_t39_*` (its 15:21 extension) FAIL because R0 never writes (`fake.calls == []` where a write is expected);
+`test_t38_r0_never_opens_*` passes already. Paste the four failing assertions.
 
-- [ ] **Step 3: Implement — the three-branch `window_due`**
+- [ ] **Step 3: Implement — the R0 branch of `window_due`**
 
-Replace the `window_due` variable in the window-geometry block with:
+Replace the `window_due` variable in the window-geometry block with (the middle branch is new):
 
 ```yaml
       window_due: >-
@@ -2059,7 +2068,7 @@ run (motion, unlock or the 5-minute tick) must be able to finish the job.
 
 **Interfaces:**
 - Consumes: Task 1's `raise_on()` and `helper_at_call`; Task 3's `window_due`.
-- Produces: variables `w_changed_ts`, `boot_clear`, `window_failed`; the notification id `<notification_id>_window`.
+- Produces: variables `w_changed_ts` (action-level), `boot_clear` (top-level), `window_failed`; the notification id `<notification_id>_window`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2248,10 +2257,10 @@ Expected RED: `test_t31_*` (both: no notification is ever created, `[] != [WINDO
 
 In `automation/cabin_auto_lock.yaml`:
 
-1. After the `live:` variable add:
+1. In the window-geometry `variables:` block, after `live:`, add:
 
 ```yaml
-  w_changed_ts: "{{ expand(passage_helper) | map(attribute='last_changed') | map('as_timestamp') | first | default(0) }}"
+      w_changed_ts: "{{ expand(passage_helper) | map(attribute='last_changed') | map('as_timestamp') | first | default(0) }}"
 ```
 
 2. After the `automation_age:` variable add:
@@ -2694,8 +2703,8 @@ failure behaviour decide whether the default slack stays 15 (amendment D31) and 
 ## Appendix A — the complete blueprint after Task 4
 
 The final file is the Task 2 body with:
-1. Task 3's three-branch `window_due` in place of the single-branch one;
-2. Task 4's `w_changed_ts` (after `live:`), `boot_clear` (after `automation_age:`), `window_failed` (after
+1. Task 3's three-branch `window_due` in place of the two-branch one;
+2. Task 4's `w_changed_ts` (in the geometry block after `live:`), `boot_clear` (after `automation_age:`), `window_failed` (after
    `window_due`), the arrival-window notification block (before the write block), `clear_due` with `or boot_clear`,
    and the dismiss block at the end of `actions:`.
 
