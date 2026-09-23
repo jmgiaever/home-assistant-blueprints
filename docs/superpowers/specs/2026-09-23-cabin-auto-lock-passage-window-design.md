@@ -156,7 +156,8 @@ first, and the safety net covers a missed one).
   and by every safety-net tick: if not `live` and `now < W` and the helper changed ≥ 30 s ago and the grace has passed
   → `persistent_notification.create` with a fixed id per instance ("arrival window failed; the door auto-locks;
   retrying"), idempotent on repeats. The optional `notify_actions` run only from the safety-net tick, so at most once
-  per 5 min while the failure persists. Dismissed by any run that sees `live` or *W* = none.
+  per 5 min while the failure persists. Dismissed by a run that started with a *stale* window (W recorded, sensor off)
+  and ended with the sensor on or *W* none (a repair, or a settle that cleared it); an ordinary tick never dismisses.
 - A failed **extension** leaves *W* ahead of the lock's real end. The firmware locks at the real end (≤ M + slack early),
   the sensor turns off at the next coordinator update, and the safety net repairs within 5 min; a person inside pays
   one code at the next entry, followed by the countdown + R5 undo. Fails towards locked; accepted.
@@ -177,12 +178,15 @@ README says that enabling the instance takes over the lock's passage schedule.
 
 ### 4.6 Restart and reload
 
-As base §4.8, plus: the first settle after a (re)load — the safety-net tick whose automation age lies in
-[2 min, 7 min) — runs `end_window()` **unconditionally** (one cloud write per boot; skipped, not deferred, if the lock
-is unreachable at that tick). Reason: HA may have died with a
-window live and lost the last helper write (restore-state is dumped on a clean stop only); clearing once at boot closes
-that gap when the cabin is vacant. If the cabin is still occupied at boot (`now < H`), nothing is cleared: R1/R0/the
-tick maintain the window from the restored *W*, and a wrong *W* is repaired by the rules of §4.2.
+As base §4.8, plus (amended during implementation, 2026-09-23): the `homeassistant: start` trigger fires only while HA
+is starting (never on a reload), and its run records a **boot mark** in the passage helper (`2000-07-01 00:00:00`,
+which every other rule still reads as "none") when *W* is none. The first settle that sees the mark runs
+`end_window()` **unconditionally** (one cloud write per start) and forgets the mark; while the lock, the switch or the
+passage sensor is `unavailable` the clear is deferred (the mark stays, "settle pending" is posted). Reason: HA may
+have died with a window live and lost the last helper write (restore-state is dumped on a clean stop only);
+clearing once after a start closes that gap when the cabin is vacant, and an age-based rule could not tell a start
+from a reload. If the cabin is still occupied at boot (`now < H`), nothing is cleared: R1 overwrites the mark when it
+opens a window, and a wrong *W* is repaired by the rules of §4.2.
 
 ### 4.7 Worked scenarios (amends base §4.9; numbers refer to the base list)
 
@@ -228,11 +232,13 @@ Helper contract for *W*: written with `input_datetime.set_datetime` (`timestamp:
 
 ## 6. Implementation notes (deltas to base §6)
 
-- New trigger ids: none; removed: `passage_off`. The `choose` dispatch gains the occupied-branch work of R3 (repair +
-  notification projection) under `safety_net`.
+- New trigger ids: none; removed: `passage_off`. The `ha_start` run gains the boot-mark write.
 - Window arithmetic lives in `variables:` as whole-second timestamps: `w_ts`, `w_none`, `end_ts` (H + slack, ceiled to
   the minute, clamped), `start_hhmm`, `end_hhmm`, `today_key` (`mon`…`sun` from `now().isoweekday()`), `live`,
-  `window_due_r1`, `window_due_r0`, `window_due_tick`, `clear_due`, `boot_clear` (automation age in [120, 420) s).
+  `window_due` (three branches), `window_stale`, `boot_pending`, `window_failed`, `clear_due`. All window state is
+  read in an action-level `variables:` step at execution time (never at trigger time: a queued run must not act on a
+  stale snapshot), on one execution clock `exec_ts`; a bare `false` in a Jinja branch is a truthy string under HA's
+  native parsing, so boolean branches emit `{{ false }}`.
 - Every TTLock call keeps `continue_on_error: true` (it still helps for `HomeAssistantError`s such as an unavailable
   entity) and is followed by a `wait_template` on the observable state; the ordering rules of §4.2 make the run's
   death at the call harmless.
@@ -298,8 +304,8 @@ condition of the notification.
 | D33 | Resting policy reduced to `resting_lock_bolt`; the window always ends at a settle. Amends D24 | With auto-lock always armed the arm/seconds options have no meaning, and keeping a window open past a settle would give at most `slack` extra minutes, not the "door free while the household is around" D24 wanted; that policy needs a keep-alive loop and is future work |
 | D34 | The passage sensor is HA's own window indicator, **required**; it never suppresses a settle; guest hours (D8) withdrawn | The lock holds one schedule; the blueprint now owns it. Hytta has no guest hours; merging a guest schedule into the window is a future input |
 | D35 | R5's guard is "passage sensor on" (was "auto-lock off"). Amends D9 | The countdown is not cancelled by the window write (spike check 2); the sensor turns on synchronously when the write succeeded and stays off when it failed, so the guard is exact and fails towards locked |
-| D36 | The first settle after a (re)load ends the window unconditionally; other settles end it when *W* ≠ none or the sensor is on | HA may die with a window live and lose the last helper write; one write per boot closes that hole without a periodic write |
-| D37 | The arrival-window failure notification is a lazy projection (window recorded, sensor off, ≥ 30 s old), dismissed when the sensor is on or *W* is none | The failing run cannot post anything (it is dead at the call); a projection evaluated by every later run needs no state and cannot outlive a repaired window (same shape as D26) |
+| D36 | The `ha_start` run records a boot mark in the passage helper; the first settle that sees it ends the window unconditionally (deferred while the lock is unreachable); other settles end it when *W* ≠ none or the sensor is on | HA may die with a window live and lose the last helper write; one write per start closes that hole without a periodic write. Keyed to the start trigger because an age-based rule fires after every reload and cannot tell a start apart (found by the tests, 2026-09-23) |
+| D37 | The arrival-window failure notification is a lazy projection (window recorded, sensor off, ≥ 30 s old), dismissed by a run that started with such a stale window and ended with the sensor on or *W* none | The failing run cannot post anything (it is dead at the call); a projection evaluated by every later run needs no state and cannot outlive a repaired window (same shape as D26). Dismissing on every tick was rejected: it is noise in every trace and made exact-call tests meaningless |
 | D38 | Rate limits come from structure (one attempt per unlock, per `slack`, per tick), not from a backoff timestamp | A backoff needs a "last attempt" record; the helper's `last_changed` does not move when the same value is rewritten, so a timestamp-based backoff would either loop or need a third helper |
 | D39 | `passage_off` trigger removed; the `lock_available` trigger and the 5-minute safety net remain the retry path | The sensor is no longer an external schedule; the settle at *H* precedes the window's end by construction |
 | D40 | Upstream: propose `RequestFailed(HomeAssistantError)` to `hass-ttlock`; the blueprint must not depend on it | Would let runs survive API errors and retry in-run; a version pin on the cabin decides when it helps |
