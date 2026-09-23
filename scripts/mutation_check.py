@@ -191,7 +191,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "             and (now() - (expand(passage_mode_sensor) | map(attribute='last_changed') | first | default(now()))).total_seconds() < stale_countdown_window }}",
      "             and true }}"),
     ("never report a stuck clear",
-     "clear_failed: \"{{ not w_none and live and exec_ts >= h_now + 300 and automation_age >= 120 }}\"",
+     "clear_failed: \"{{ helper_ok and not activity_on and not w_none and live and exec_ts >= h_now + 300 and automation_age >= 120 }}\"",
      "clear_failed: \"{{ false }}\""),
 ]
 

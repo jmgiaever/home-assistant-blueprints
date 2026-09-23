@@ -84,3 +84,19 @@ async def test_t11_repeated_auto_locks_are_undone_only_within_the_window_of_the_
     fake.auto_locked()
     await hass.async_block_till_done()
     assert len(fake.calls_of("lock.unlock")) == 2         # the previous unlock string is fresh, the arrival is not
+
+
+async def test_t11_no_undo_when_the_window_vanished_during_the_countdown(hass, fake: FakeTTLock, policy, clock) -> None:
+    """The window is gone (sensor off) although it only just turned off: R5 stays silent, the door stays locked (D35)."""
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    assert hass.states.get(PASSAGE).state == "on"
+    fake.reset_calls()
+    await clock(10, step=10)
+    fake.set_passage(on=False)                            # the lock reports the window gone, 10 s into the countdown
+    await hass.async_block_till_done()
+    await clock(20, step=20)
+    fake.auto_locked()                                    # the countdown relocks
+    await hass.async_block_till_done()
+    assert fake.calls_of("lock.unlock") == []             # fail towards locked
