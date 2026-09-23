@@ -43,11 +43,13 @@ firmware behaviour: `docs/superpowers/spikes/2026-09-22-passage-mode-spike.md`.
   no in-run retry of a passage write; the safety net never writes while `now ≥ H`.
 - Passage sensor (D34): required input, never suppresses a settle; the `passage_off` trigger is removed.
 - R5 (D35): guard is `passage sensor on`, not `auto-lock switch off`.
-- Boot (D36): the safety-net tick with automation age in [120 s, 420 s) clears the window unconditionally, skipped
-  (not deferred) when the lock, the switch or the passage sensor is `unavailable`.
+- Boot (D36, amended in Task 4): the `ha_start` run records a boot mark in the passage helper; the first settle that
+  sees it clears the window unconditionally and forgets the mark; deferred while the lock, the switch or the passage
+  sensor is `unavailable`.
 - Notification (D37): id `<notification_id>_window`; created when W is recorded, `now < W`, the sensor is off and not
   `unavailable`, the helper changed ≥ 30 s ago and the grace has passed; `notify_actions` run only from the
-  safety-net tick; dismissed by a run that wrote the window, settled, or is a tick, when the sensor is on or W is none.
+  safety-net tick; dismissed by a run that started with a stale window (W recorded, sensor off) and ended with the
+  sensor on or W none.
 - Policies only strengthen (D23). The door rules never read the state helper (D20). `mode: queued`, `max: 100`, the
   5-minute safety net and the 2-minute start-up grace stay (D22/D16). Presence semantics D27 unchanged.
 - Cloud discipline: no test or script may loop against the TTLock cloud faster than every 190 s; HA-local state is
@@ -72,7 +74,7 @@ firmware behaviour: `docs/superpowers/spikes/2026-09-22-passage-mode-spike.md`.
 | `tests/test_11_extension.py` | Task 3: extension cadence, midnight reopen, repair after a failed extension (T29, T30b, T36, T39) | new |
 | `tests/test_12_window_failures.py` | Task 4: raise semantics, W ordering, notification projection (T31, T32, T34) | new |
 | `tests/test_13_boot_clear.py` | Task 4: the first tick after a (re)load (T33) | new |
-| `scripts/mutation_check.py` | mutation battery | 2 anchors removed, 15 mutations added (28 total) |
+| `scripts/mutation_check.py` | mutation battery | 2 anchors removed, 16 mutations added (29 total) |
 | `README.md` | user docs | states table, two helpers, inputs, the passage-schedule takeover, the sentinel |
 
 ## Test harness conventions (used by every task)
@@ -2130,6 +2132,14 @@ git commit -m "feat(cabin-auto-lock): R0 extends the window once per slack; geom
 A TTLock call that raises kills the run; the design must be correct for a run that dies at any call, and the next
 run (motion, unlock or the 5-minute tick) must be able to finish the job.
 
+Rulings (2026-09-23 03:40, Task 4 fix round 1): (a) the window-notification dismiss runs only in a run that started
+with a *stale* window (W recorded, sensor off) and ended with it live or forgotten — `window_stale` — never on an
+ordinary tick (a dismiss on every tick was noise and broke exact-list assertions). (b) The boot clear is keyed to a
+real HA start: the `ha_start` run (the `homeassistant: start` trigger fires only while HA is starting, never on a
+reload or in the harness) records a **boot mark** in the passage helper (`2000-07-01 00:00:00`, still "none" for
+every other rule); the first settle that sees the mark ends the window unconditionally and forgets it; while the lock
+is unreachable the clear is **deferred** (the mark stays), not skipped. Amendment D36 is amended accordingly.
+
 **Files:**
 - Modify: `automation/cabin_auto_lock.yaml` (three variables, one action block before the write, `clear_due`, one
   action block at the end)
@@ -2137,7 +2147,7 @@ run (motion, unlock or the 5-minute tick) must be able to finish the job.
 
 **Interfaces:**
 - Consumes: Task 1's `raise_on()` and `helper_at_call`; Task 3's `window_due`.
-- Produces: variables `w_changed_ts` (action-level), `boot_clear` (top-level), `window_failed`; the notification id `<notification_id>_window`.
+- Produces: action-level variables `w_changed_ts`, `window_stale`, `boot_pending`, `window_failed`; the ha_start marking step; the notification id `<notification_id>_window`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2261,18 +2271,29 @@ async def test_t34_r5_stays_silent_after_a_raising_arrival_write(hass, fake: Fak
 Create `tests/test_13_boot_clear.py`:
 
 ```python
-"""Task 4: the first safety-net tick after a (re)load ends the window unconditionally, once (D36)."""
+"""Task 4: after an HA start the first settle ends the window unconditionally, once; deferred while unreachable (D36)."""
 
+from homeassistant.core import CoreState
 from homeassistant.util import dt as dt_util
 
-from .conftest import CLEAR, set_helper
+from .conftest import CLEAR, PASSAGE_HELPER, set_helper, w_is_none, w_ts
 from .fakes import FakeTTLock
 
 MIN = 60
+BOOT_MARK = "2000-07-01 00:00:00"      # what the ha_start run records; "none" for every other rule (< 2001)
 
 
-async def test_t33_the_first_tick_after_a_reload_clears_a_window_ha_had_forgotten(hass, fake: FakeTTLock, policy, clock) -> None:
+async def set_boot_mark(hass) -> None:
+    await hass.services.async_call("input_datetime", "set_datetime", {"entity_id": PASSAGE_HELPER, "datetime": BOOT_MARK}, blocking=True)
+
+
+def has_boot_mark(hass) -> bool:
+    return 950000000 < w_ts(hass) < 978307200
+
+
+async def test_t33_the_first_settle_after_an_ha_start_clears_a_window_ha_had_forgotten(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy(grace=False)
+    await set_boot_mark(hass)
     fake.set_passage(True)                                # HA died with a window live and lost its last helper write
     await hass.async_block_till_done()
     await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
@@ -2280,25 +2301,29 @@ async def test_t33_the_first_tick_after_a_reload_clears_a_window_ha_had_forgotte
     fake.reset_calls()
     await clock(110)
     assert fake.calls == []                               # inside the 2-minute grace
-    await clock(7 * MIN)                                  # the tick in [2 min, 7 min) after the load
+    await clock(7 * MIN)                                  # the first settle tick after the load
     assert fake.calls == [CLEAR]
+    assert w_is_none(hass)
     await clock(10 * MIN)                                 # later ticks: nothing to do
     assert fake.calls == [CLEAR]
 
 
 async def test_t33_the_boot_clear_is_unconditional(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(grace=False)                             # W none, sensor off: HA cannot know what the lock holds
+    await policy(grace=False)
+    await set_boot_mark(hass)                             # sensor off: HA cannot know what the lock holds
     await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
     await hass.async_block_till_done()
     fake.reset_calls()
     await clock(9 * MIN)
-    assert fake.calls == [CLEAR]                          # one cloud write per (re)load
+    assert fake.calls == [CLEAR]                          # one cloud write per start
+    assert w_is_none(hass)
     await clock(10 * MIN)
     assert fake.calls == [CLEAR]
 
 
-async def test_t33_the_boot_clear_is_skipped_not_deferred_when_the_lock_is_unreachable(hass, fake: FakeTTLock, policy, clock, notifications) -> None:
+async def test_t33_the_boot_clear_is_deferred_while_the_lock_is_unreachable(hass, fake: FakeTTLock, policy, clock, notifications) -> None:
     await policy(grace=False)
+    await set_boot_mark(hass)
     fake.set_lock_state("unavailable")
     await hass.async_block_till_done()
     await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
@@ -2306,39 +2331,67 @@ async def test_t33_the_boot_clear_is_skipped_not_deferred_when_the_lock_is_unrea
     fake.reset_calls()
     await clock(9 * MIN)
     assert fake.calls == []
+    assert has_boot_mark(hass)                            # the mark survives: deferred, not dropped
     assert notifications["create"][0].data["title"] == "Cabin auto-lock: settle pending"
-    fake.set_lock_state("locked")                         # back after the boot window: settle, nothing to clear
+    fake.set_lock_state("locked")                         # back: the lock_available settle performs the boot clear
     await hass.async_block_till_done()
-    await clock(10 * MIN)
-    assert fake.calls == []
+    assert fake.calls == [CLEAR]
+    assert w_is_none(hass)
     assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]
+
+
+async def test_t33_a_reload_does_not_clear_but_an_ha_start_marks_the_helper(hass, fake: FakeTTLock, policy, clock) -> None:
+    """The homeassistant start trigger fires only while HA is starting: a reload (the harness default) leaves no mark."""
+    await policy(grace=False)
+    assert w_is_none(hass) and not has_boot_mark(hass)
+    await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    await clock(9 * MIN)
+    assert fake.calls == []                               # nothing pending after a plain reload
+    await hass.services.async_call("automation", "turn_off", {"entity_id": "automation.hytta_auto_lock_policy"}, blocking=True)
+    hass.set_state(CoreState.starting)                    # now load it the way a booting HA does
+    try:
+        await policy(grace=False)
+    finally:
+        hass.set_state(CoreState.running)
+    assert has_boot_mark(hass)                            # the ha_start run recorded the mark
+    await set_helper(hass, dt_util.utcnow().timestamp() - 3600)
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    await clock(9 * MIN)
+    assert fake.calls == [CLEAR]
+    assert w_is_none(hass)
 ```
+
+If `hass.set_state(CoreState.starting)` makes the fixture's setup fail in this HA version, report the output (the
+controller rules on the fallback: keep the three mark-based tests and drop the start-trigger half).
 
 - [ ] **Step 2: Run the new tests and see them fail**
 
 Run: `uv run pytest tests/test_12_window_failures.py tests/test_13_boot_clear.py -q`
 Expected RED: `test_t31_*` (both: no notification is ever created, `[] != [WINDOW_NOTIFICATION]`),
-`test_t33_the_first_tick_*` passes by accident (the sensor is on, so `clear_due` holds) — note it,
-`test_t33_the_boot_clear_is_unconditional` FAILS (`[] != [CLEAR]`), `test_t33_*_skipped_*` passes by accident,
-`test_t32_*` (both) and `test_t34_*` PASS already (Task 2 implemented the ordering). Paste the failing assertions.
+`test_t33_the_first_settle_*` passes by accident (the sensor is on, so `clear_due` holds) — note it,
+`test_t33_the_boot_clear_is_unconditional` FAILS (`[] != [CLEAR]`), `test_t33_*_deferred_*` FAILS (no clear when
+the lock returns), `test_t33_a_reload_*` FAILS (no mark is recorded), `test_t32_*` (both) and `test_t34_*` PASS
+already (Task 2 implemented the ordering). Paste the failing assertions.
 
 - [ ] **Step 3: Implement**
 
 In `automation/cabin_auto_lock.yaml`:
 
-1. In the window-geometry `variables:` block, after `live:`, add:
+1. In the window-geometry `variables:` block, after `live:`, add (6-space indent):
 
 ```yaml
       w_changed_ts: "{{ expand(passage_helper) | map(attribute='last_changed') | map('as_timestamp') | first | default(0) }}"
+      window_stale: "{{ not w_none and not live }}"
+      boot_pending: "{{ w_ts > 950000000 and w_ts < 978307200 }}"
 ```
 
-2. After the `automation_age:` variable add:
+   (`boot_pending` is true only for the boot mark `2000-07-01 00:00:00`; the "none" sentinel `2000-01-01` lies below
+   950000000 in every time zone, the mark above it; both are "none" for `w_none`.)
 
-```yaml
-  boot_clear: "{{ trigger.id == 'safety_net' and automation_age >= 120 and automation_age < 420 }}"
-```
-
-3. In the window-geometry `variables:` block, after `window_due`, add:
+2. In the same block, after `window_due`, add:
 
 ```yaml
       window_failed: >-
@@ -2346,7 +2399,23 @@ In `automation/cabin_auto_lock.yaml`:
            and (exec_ts - w_changed_ts) >= 30 and automation_age >= 120 }}
 ```
 
-4. Insert this block **before** the `# ---- write the window` block:
+3. Insert this step immediately **after** the window-geometry `variables:` step (before the notification block of
+   item 4):
+
+```yaml
+  # ---- HA start: record the boot mark so the first settle ends whatever window the lock still holds (D36) ----
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'ha_start' and w_none }}"
+    then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "{{ passage_helper }}"
+        data:
+          datetime: "2000-07-01 00:00:00"
+```
+
+4. Insert this block **before** the `# ---- write the window` comment line:
 
 ```yaml
   # ---- arrival-window failure: a lazy projection, evaluated before the attempt (D37) ----
@@ -2368,22 +2437,27 @@ In `automation/cabin_auto_lock.yaml`:
           - sequence: !input notify_actions
 ```
 
-5. Change `clear_due: "{{ not w_none or live }}"` to `clear_due: "{{ not w_none or live or boot_clear }}"`.
+5. In the apply block's `variables:`: `clear_due: "{{ not w_none or live }}"` →
+   `clear_due: "{{ not w_none or live or boot_pending }}"` and
+   `pending_work: "{{ need_lock or need_arm or not w_none or live }}"` →
+   `pending_work: "{{ need_lock or need_arm or not w_none or live or boot_pending }}"`.
 
 6. Append at the very end of `actions:` (after the label block):
 
 ```yaml
-  # ---- arrival-window failure: dismiss once the window is live or forgotten (D37) ----
+  # ---- arrival-window failure: dismiss once a stale window is live again or forgotten (D37) ----
   - if:
       - condition: template
         value_template: >-
-          {{ (window_due or policy != 'none' or trigger.id == 'safety_net')
+          {{ window_stale
              and (is_state(passage_mode_sensor, 'on') or (state_attr(passage_helper, 'timestamp') | float(0)) < 978307200) }}
     then:
       - action: persistent_notification.dismiss
         data:
           notification_id: "{{ window_notification_id }}"
 ```
+
+No `boot_clear` variable exists in this design (an earlier draft had one at the automation level; do not add it).
 
 - [ ] **Step 4: Run the whole suite and see it pass**
 
@@ -2529,8 +2603,11 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "        data:\n"
      "          enabled: true\n"),
     ("drop the boot clear",
-     "boot_clear: \"{{ trigger.id == 'safety_net' and automation_age >= 120 and automation_age < 420 }}\"",
-     "boot_clear: \"{{ false }}\""),
+     "boot_pending: \"{{ w_ts > 950000000 and w_ts < 978307200 }}\"",
+     "boot_pending: \"{{ false }}\""),
+    ("dismiss the window notification on every settle or tick",
+     "          {{ window_stale\n             and (is_state(passage_mode_sensor, 'on')",
+     "          {{ (window_due or policy != 'none' or trigger.id == 'safety_net')\n             and (is_state(passage_mode_sensor, 'on')"),
     ("notify at once instead of after 30 s",
      "and (exec_ts - w_changed_ts) >= 30 and automation_age >= 120 }}",
      "and automation_age >= 120 }}"),
@@ -2547,7 +2624,7 @@ block); the script keeps exact whitespace, so copy them from the file if in doub
 - [ ] **Step 2: Run the mutation check**
 
 Run: `uv run python scripts/mutation_check.py`
-Expected: `all 28 mutations killed`. A `SURVIVED` line means a missing test: add the test that kills it (named in the
+Expected: `all 29 mutations killed`. A `SURVIVED` line means a missing test: add the test that kills it (named in the
 amendment §7) before continuing; an `ANCHOR` line means the anchor text drifted: fix the anchor, never the blueprint.
 
 - [ ] **Step 3: README**
@@ -2740,8 +2817,8 @@ Expected: the policy automation `on` with a fresh `last_changed`; the probe enti
 present; no new ERROR lines mentioning `hytta_auto_lock` or `blueprint`. Then remove the two orphan registry entries
 (`automation.turn_back_on_auto_lock`, the probe) with the WebSocket command
 `{"type": "config/entity_registry/remove", "entity_id": …}` (same auth dance as step 2), and confirm they are gone.
-The first safety-net tick 2–7 min after the reload performs the boot clear (one `enabled: false` write): check it in
-the automation trace (Settings → Automations → Hytta → Traces) or the recorder, and record the time.
+A reload leaves no boot mark (only an HA start does), so no clear is expected after the reload: confirm the passage
+sensor reads `off` and the new helper reads `2000-01-01 00:00:00`; the boot path is exercised in B4.
 
 If the reload fails: `$CAB "sudo docker restart -t 60 homeassistant"` and re-verify after the boot marker appears.
 
@@ -2784,9 +2861,10 @@ The final file is the Task 2 body with:
 1. Task 3's Step 0 (`exec_ts` first in the geometry block; `start_ts`, the night clamp, `repair`,
    `night_ended_window` and the tick branch on `exec_ts`; `repair` on the sensor reading `off`; the "settle pending"
    wording) and its three-branch `window_due` in place of the two-branch one;
-2. Task 4's `w_changed_ts` (in the geometry block after `live:`), `boot_clear` (after `automation_age:`), `window_failed` (after
-   `window_due`), the arrival-window notification block (before the write block), `clear_due` with `or boot_clear`,
-   and the dismiss block at the end of `actions:`.
+2. Task 4's `w_changed_ts`, `window_stale`, `boot_pending` (in the geometry block after `live:`), `window_failed`
+   (after `window_due`), the ha_start boot-mark step (after the geometry block), the arrival-window notification block
+   (before the write block), `clear_due`/`pending_work` with `or boot_pending`, and the dismiss block at the end of
+   `actions:`.
 
 Task 5's mutation anchors are written against that assembly; `scripts/mutation_check.py` refuses to run when an
 anchor is missing, which is the check that the assembly matches.
@@ -2809,13 +2887,13 @@ anchor is missing, which is the check that the assembly matches.
 | §4.3 R5 guard = sensor on, D35 | 2, 4 | T11 ×4, T34 ×2; mutation "let R5 ignore the passage sensor" |
 | §4.4 raise semantics (run dies, next run completes) | 1 | harness raise test |
 | §4.4 no in-run retry of a passage write, D31/D38 | 2 | T12 silent occupy failure |
-| §4.4 arrival-window notification, D37 | 4 | T31 ×2; mutation "notify at once instead of after 30 s" |
+| §4.4 arrival-window notification, D37 (dismiss only after a stale window resolves) | 4 | T31 ×2, exact dismiss lists in test_09; mutations "notify at once instead of after 30 s", "dismiss the window notification on every settle or tick" |
 | §4.4 failed extension → tick repairs | 3 | T39 |
 | §4.4 failed clear keeps W / silent clear notifies | 4 | T32 ×2 |
-| §4.6 boot clear, D36 | 4 | T33 ×3; mutation "drop the boot clear" |
+| §4.6 boot clear, D36 (amended: keyed to an HA start via the boot mark; deferred while unreachable) | 4 | T33 ×4; mutation "drop the boot clear" |
 | §4.7 scenario 12 (midnight) | 3 | T30b |
 | night rule vs. tick/R0 extension (ruling, fix round 3) | 2, 3 | T30 night-ahead, T30c; mutations "let R0/the tick extend a window the night rule ended" |
 | §5 interface (required sensor, two helpers, slack, removed inputs) | 1, 5 | harness load test, README |
-| §7 mutations | 5 | `scripts/mutation_check.py` (28) |
+| §7 mutations | 5 | `scripts/mutation_check.py` (29) |
 | §8 deploy and battery | 6, 7 | B1–B8 |
 | Base behaviour kept (R0 push, D27 presence, label, explicit lock, night, trusted operators, queued settle guard) | 2 | test_02, test_04, test_06, test_08, test_09 unchanged in intent |
