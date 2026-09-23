@@ -4,12 +4,15 @@ blueprint:
     Keeps a TTLock door free while the cabin is in use and secures it when the cabin settles,
     so nobody enters the code more than once per visit.
 
-    OCCUPIED = auto-lock off: every unlock stays unlocked. Any successful unlock occupies.
-    RESTING = the household is here but quiet: the door follows the resting policy below.
-    VACANT = nobody is here: bolt locked, auto-lock armed. An explicit lock (keypad lock key,
-    app, dashboard, voice) vacates at once. A restart-proof timer (an input_datetime helper)
-    settles the door a while after the last living-area motion. Passage mode counts as guest
-    hours. Design and decisions: docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md
+    OCCUPIED = the lock holds a passage window from the arrival until the vacancy timer plus a
+    slack: every unlock stays unlocked, and if Home Assistant dies the lock's own firmware locks
+    the door when the window ends (at the latest 23:59, or at the night time). Auto-lock stays
+    armed at all times. RESTING = the household is here but quiet: the window ends and the bolt
+    follows the resting policy. VACANT = nobody is here: bolt locked, no window. An explicit lock
+    (keypad lock key, app, dashboard, voice) vacates at once. Two input_datetime helpers make the
+    timers restart-proof. Enabling this blueprint takes over the lock's passage-mode schedule.
+    Design and decisions: docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md and
+    docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md
     in github.com/jmgiaever/home-assistant-blueprints.
   domain: automation
   author: Joachim M. G. Giæver
@@ -259,9 +262,6 @@ mode: queued
 max: 100
 max_exceeded: silent
 
-trigger_variables:
-  passage_mode_sensor: !input passage_mode_sensor
-
 triggers:
   - id: activity_motion
     trigger: state
@@ -286,9 +286,6 @@ triggers:
   - id: vacancy_time
     trigger: time
     at: !input vacancy_helper
-  - id: passage_off
-    trigger: template
-    value_template: "{{ is_state(passage_mode_sensor, 'off') }}"
   - id: lock_available
     trigger: state
     entity_id: !input lock_entity
@@ -326,6 +323,7 @@ variables:
   stale_countdown_window: !input stale_countdown_window
   state_select: !input state_select
   notification_id: "cabin_auto_lock_{{ lock_entity | replace('.', '_') }}"
+  window_notification_id: "cabin_auto_lock_{{ lock_entity | replace('.', '_') }}_window"
   event_is_fresh: "{{ (trigger.from_state is not none and trigger.to_state is not none) if trigger.from_state is defined else true }}"
   event_value: >-
     {{ (trigger.to_state.state | lower) if (trigger.id == 'lock_event' and trigger.to_state is not none) else '' }}
@@ -345,7 +343,6 @@ variables:
   now_ts: "{{ now().timestamp() }}"
   event_marker: "{{ expand(last_trigger_sensor) | map(attribute='last_changed') | map('string') | first | default('') }}"
   activity_on: "{{ expand(motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
-  passage_on: "{{ is_state(passage_mode_sensor, 'on') }}"
   persons_present: >-
     {%- set ns = namespace(present=false) -%}
     {%- for s in expand(presence_entities) -%}
@@ -371,10 +368,9 @@ variables:
     {{ ns.recent }}
   classification: "{{ 'resting' if (persons_present or resting_recent) else 'vacant' }}"
   automation_age: "{{ (now() - as_datetime(this.last_changed)).total_seconds() }}"
-  settle_trigger: "{{ trigger.id in ['vacancy_time', 'passage_off', 'lock_available', 'safety_net'] }}"
+  settle_trigger: "{{ trigger.id in ['vacancy_time', 'lock_available', 'safety_net'] }}"
   settle_due: >-
-    {{ settle_trigger and helper_ok and now_ts >= h_ts and not activity_on and not passage_on
-       and automation_age >= 120 }}
+    {{ settle_trigger and helper_ok and now_ts >= h_ts and not activity_on and automation_age >= 120 }}
 
 actions:
   # ---- timer push (R0, R1) ----
@@ -393,31 +389,55 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ push_ts }}"
-  # ---- occupy (R1) ----
+  # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
+  #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
+  - variables:
+      w_ts: "{{ state_attr(passage_helper, 'timestamp') | float(0) }}"
+      w_none: "{{ w_ts < 978307200 }}"
+      live: "{{ is_state(passage_mode_sensor, 'on') }}"
+      h_now: "{{ state_attr(vacancy_helper, 'timestamp') | float(0) }}"
+      start_ts: "{{ (now_ts // 60 * 60) | int }}"
+      end_raw_ts: "{{ (((h_now + passage_slack * 60) / 60) | round(0, 'ceil') * 60) | int }}"
+      day_end_ts: "{{ today_at('23:59:00').timestamp() | int }}"
+      night_ts: "{{ today_at(night_time).timestamp() | int }}"
+      end_ts: >-
+        {%- set e = [end_raw_ts, day_end_ts] | min -%}
+        {{ ([e, night_ts] | min) if (night_enabled and night_ts > now_ts) else e }}
+      start_hhmm: "{{ start_ts | timestamp_custom('%H:%M', true) }}"
+      end_hhmm: "{{ end_ts | timestamp_custom('%H:%M', true) }}"
+      today_key: "{{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][now().isoweekday() - 1] }}"
+      extend: "{{ h_now > w_ts and end_ts > w_ts }}"
+      repair: "{{ not w_none and not live and now_ts < w_ts }}"
+      night_ended_window: "{{ night_enabled and now_ts >= night_ts and w_ts <= night_ts }}"
+      window_due: >-
+        {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
+        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and now_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
+        {%- else -%}{{ false }}{%- endif -%}
+  # ---- write the window (R1 opens, extends or repairs; the safety net extends or repairs); W is recorded BEFORE the call (D29) ----
   - if:
       - condition: template
-        value_template: "{{ occupy_requested and operator_trusted and is_state(auto_lock_switch, 'on') }}"
+        value_template: "{{ window_due and end_ts > start_ts }}"
     then:
-      - action: ttlock.configure_autolock
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "{{ passage_helper }}"
+        data:
+          timestamp: "{{ end_ts }}"
+      - action: ttlock.configure_passage_mode
         target:
           entity_id: "{{ lock_entity }}"
         data:
-          enabled: false
+          enabled: true
+          auto_unlock: false
+          all_day: false
+          start_time: "{{ start_hhmm }}"
+          end_time: "{{ end_hhmm }}"
+          days:
+            - "{{ today_key }}"
         continue_on_error: true
-      - wait_template: "{{ is_state(auto_lock_switch, 'off') }}"
+      - wait_template: "{{ is_state(passage_mode_sensor, 'on') }}"
         timeout: "00:00:10"
         continue_on_timeout: true
-      - if:
-          - condition: template
-            value_template: "{{ not wait.completed }}"
-        then:
-          - delay: "00:00:10"
-          - action: ttlock.configure_autolock
-            target:
-              entity_id: "{{ lock_entity }}"
-            data:
-              enabled: false
-            continue_on_error: true
   # ---- policy selection (R2, R3, R4) ----
   - variables:
       policy: >-
@@ -435,7 +455,7 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ now_ts }}"
-  # ---- apply policy (strengthen-only, idempotent, guarded retry) ----
+  # ---- apply policy (strengthen-only, idempotent, guarded retry): bolt, then end the window, then re-arm if off ----
   - if:
       - condition: template
         value_template: >-
@@ -444,17 +464,16 @@ actions:
     then:
       - variables:
           want_lock: "{{ policy == 'vacant' or resting_lock_bolt }}"
-          want_arm: "{{ true }}"
-          want_seconds: "{{ armed_seconds | int }}"
-          switch_seconds: "{{ state_attr(auto_lock_switch, 'seconds') | int(0) }}"
           need_lock: "{{ want_lock and not is_state(lock_entity, 'locked') }}"
-          need_arm: >-
-            {{ want_arm and (is_state(auto_lock_switch, 'off')
-               or (policy == 'vacant' and is_state(auto_lock_switch, 'on') and switch_seconds != want_seconds)) }}
+          clear_due: "{{ not w_none or live }}"
+          need_arm: "{{ is_state(auto_lock_switch, 'off') }}"
+          pending_work: "{{ need_lock or need_arm or not w_none or live }}"
       - choose:
           - conditions:
               - condition: template
-                value_template: "{{ (need_lock or need_arm) and (is_state(lock_entity, 'unavailable') or is_state(auto_lock_switch, 'unavailable')) }}"
+                value_template: >-
+                  {{ pending_work and (is_state(lock_entity, 'unavailable') or is_state(auto_lock_switch, 'unavailable')
+                     or is_state(passage_mode_sensor, 'unavailable')) }}
             sequence:
               - action: persistent_notification.create
                 data:
@@ -490,6 +509,25 @@ actions:
                       - wait_template: "{{ is_state(lock_entity, 'locked') }}"
                         timeout: "00:00:10"
                         continue_on_timeout: true
+          # end the window; W is forgotten only AFTER the call returned (D29)
+          - if:
+              - condition: template
+                value_template: "{{ clear_due }}"
+            then:
+              - action: ttlock.configure_passage_mode
+                target:
+                  entity_id: "{{ lock_entity }}"
+                data:
+                  enabled: false
+                continue_on_error: true
+              - wait_template: "{{ is_state(passage_mode_sensor, 'off') }}"
+                timeout: "00:00:10"
+                continue_on_timeout: true
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: "{{ passage_helper }}"
+                data:
+                  datetime: "2000-01-01 00:00:00"
           - if:
               - condition: template
                 value_template: "{{ need_arm }}"
@@ -499,7 +537,7 @@ actions:
                   entity_id: "{{ lock_entity }}"
                 data:
                   enabled: true
-                  seconds: "{{ want_seconds }}"
+                  seconds: "{{ armed_seconds | int }}"
                 continue_on_error: true
               - wait_template: "{{ is_state(auto_lock_switch, 'on') }}"
                 timeout: "00:00:10"
@@ -518,7 +556,7 @@ actions:
                           entity_id: "{{ lock_entity }}"
                         data:
                           enabled: true
-                          seconds: "{{ want_seconds }}"
+                          seconds: "{{ armed_seconds | int }}"
                         continue_on_error: true
                       - wait_template: "{{ is_state(auto_lock_switch, 'on') }}"
                         timeout: "00:00:10"
@@ -527,7 +565,8 @@ actions:
               superseded: "{{ (expand(last_trigger_sensor) | map(attribute='last_changed') | map('string') | first | default('')) != event_marker }}"
               secure_failed: >-
                 {{ not superseded and ((need_lock and not is_state(lock_entity, 'locked'))
-                   or (need_arm and not is_state(auto_lock_switch, 'on'))) }}
+                   or (need_arm and not is_state(auto_lock_switch, 'on'))
+                   or (clear_due and is_state(passage_mode_sensor, 'on'))) }}
           - choose:
               - conditions:
                   - condition: template
@@ -538,7 +577,9 @@ actions:
                       notification_id: "{{ notification_id }}"
                       title: "Cabin auto-lock: could not secure the door"
                       message: >-
-                        {{ lock_entity }} could not be {{ 'locked' if (need_lock and not is_state(lock_entity, 'locked')) else 'armed' }} after two attempts.
+                        {{ lock_entity }} could not be
+                        {{ 'locked' if (need_lock and not is_state(lock_entity, 'locked'))
+                           else ('armed' if (need_arm and not is_state(auto_lock_switch, 'on')) else 'cleared of its passage window') }}.
                         Check the TTLock gateway and cloud.
                   - sequence: !input notify_actions
               - conditions:
@@ -548,12 +589,12 @@ actions:
                   - action: persistent_notification.dismiss
                     data:
                       notification_id: "{{ notification_id }}"
-  # ---- stale countdown (R5) ----
+  # ---- stale countdown (R5): the window write does not cancel a running countdown; undo it once (D35) ----
   - if:
       - condition: template
         value_template: >-
           {{ trigger.id == 'lock_event' and is_auto_lock and event_is_fresh and stale_countdown_unlock
-             and is_state(auto_lock_switch, 'off') and previous_was_unlock
+             and is_state(passage_mode_sensor, 'on') and previous_was_unlock
              and (now() - trigger.from_state.last_changed).total_seconds() < stale_countdown_window }}
     then:
       - action: lock.unlock

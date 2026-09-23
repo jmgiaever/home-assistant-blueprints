@@ -4,7 +4,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 
 from .conftest import helper_ts
-from .fakes import LOCK, SWITCH, TRIGGER, FakeTTLock
+from .fakes import PASSAGE, SWITCH, TRIGGER, FakeTTLock
 from .ttlock_events import EVENTS, expected_class
 
 
@@ -13,20 +13,21 @@ async def test_t1_unlock_strings_occupy_from_vacant(hass: HomeAssistant, fake: F
     await policy()
     fake.event(EVENTS[event_id][1], operator="Joachim")
     await hass.async_block_till_done()
-    disarm = [c for c in fake.calls_of("ttlock.configure_autolock") if c["enabled"] is False]
+    opens = [c for c in fake.calls_of("ttlock.configure_passage_mode") if c["enabled"]]
     if expected_class(event_id) == "UNLOCK":
-        assert disarm == [{"entity_id": [LOCK], "enabled": False}]
-        assert hass.states.get(SWITCH).state == "off"
+        assert len(opens) == 1
+        assert hass.states.get(PASSAGE).state == "on"
     else:
-        assert disarm == []
-        assert hass.states.get(SWITCH).state == "on"
+        assert opens == []
+        assert hass.states.get(PASSAGE).state == "off"
+    assert hass.states.get(SWITCH).state == "on"           # auto-lock is never disarmed (D32)
 
 
 async def test_t1_classification_is_case_insensitive(hass: HomeAssistant, fake: FakeTTLock, policy) -> None:
     await policy()
     fake.event("UNLOCK BY PASSCODE")
     await hass.async_block_till_done()
-    assert len(fake.calls_of("ttlock.configure_autolock")) == 1
+    assert len(fake.calls_of("ttlock.configure_passage_mode")) == 1
 
 
 async def test_t1_repeated_unlock_while_occupied_makes_no_call(hass: HomeAssistant, fake: FakeTTLock, policy) -> None:
@@ -48,7 +49,7 @@ async def test_t3_trusted_list_denies_guest(hass: HomeAssistant, fake: FakeTTLoc
     assert helper_ts(hass) == before
     fake.event("unlock by fingerprint", operator="Lukas")
     await hass.async_block_till_done()
-    assert len(fake.calls_of("ttlock.configure_autolock")) == 1
+    assert len(fake.calls_of("ttlock.configure_passage_mode")) == 1
     assert helper_ts(hass) > before
 
 

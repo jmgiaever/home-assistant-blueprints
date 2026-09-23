@@ -218,3 +218,4 @@ async def policy(hass: HomeAssistant, fake: FakeTTLock, hooks, notifications, cl
     if hass.states.get(AUTOMATION) is not None:
         await hass.services.async_call("automation", "turn_off", {"entity_id": AUTOMATION}, blocking=True)
         await hass.async_block_till_done()
+    assert fake.disarms == 0, "the automation disabled auto-lock (D32 forbids it)"

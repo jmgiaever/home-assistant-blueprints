@@ -1,14 +1,14 @@
-"""T11 an Auto Lock right after occupying is undone once; not outside the window, not when armed, not when disabled."""
+"""T11 an Auto Lock right after occupying is undone once; not outside the window, not when the window failed, not when disabled."""
 
 from homeassistant.core import HomeAssistant
 
-from .fakes import LOCK, SWITCH, FakeTTLock
+from .fakes import LOCK, PASSAGE, FakeTTLock
 
 
 async def arrive(hass: HomeAssistant, fake: FakeTTLock) -> None:
     fake.unlocked_by("unlock by fingerprint", "Joachim")
     await hass.async_block_till_done()
-    assert hass.states.get(SWITCH).state == "off"
+    assert hass.states.get(PASSAGE).state == "on"
     fake.reset_calls()
 
 
@@ -31,14 +31,15 @@ async def test_t11_auto_lock_outside_window_is_left_alone(hass, fake: FakeTTLock
     assert fake.calls_of("lock.unlock") == []
 
 
-async def test_t11_no_unlock_when_auto_lock_is_still_armed(hass, fake: FakeTTLock, policy, clock) -> None:
+async def test_t34_no_unlock_when_the_arrival_window_failed(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy()
-    fake.fail("ttlock.configure_autolock", times=4)      # a physical unlock starts two runs, each tries twice
+    fake.raise_on("ttlock.configure_passage_mode", times=2)   # both runs of the physical unlock die at the write
     fake.unlocked_by("unlock by fingerprint", "Joachim")
-    await clock(60, step=5)
-    assert hass.states.get(SWITCH).state == "on"
+    await hass.async_block_till_done()
+    assert hass.states.get(PASSAGE).state == "off"
     fake.reset_calls()
-    fake.auto_locked()
+    await clock(30, step=30)
+    fake.auto_locked()                                    # the countdown relocks; the door must stay locked (D35)
     await hass.async_block_till_done()
     assert fake.calls_of("lock.unlock") == []
 
@@ -61,4 +62,4 @@ async def test_t11_undo_does_not_ping_pong(hass, fake: FakeTTLock, policy, clock
     fake.event("unlock by gateway")                       # the cloud echoing HA's own unlock
     await hass.async_block_till_done()
     assert len(fake.calls_of("lock.unlock")) == 1
-    assert fake.calls_of("ttlock.configure_autolock") == []   # already off
+    assert fake.calls_of("ttlock.configure_passage_mode") == []   # the window is live: nothing to write
