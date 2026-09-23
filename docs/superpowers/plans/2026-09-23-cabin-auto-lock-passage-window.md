@@ -3196,3 +3196,22 @@ uv run pytest -q
 git add automation/cabin_auto_lock.yaml tests scripts/mutation_check.py pyproject.toml uv.lock README.md docs/superpowers/specs
 git commit -m "fix(cabin-auto-lock): re-arm before the clear; R5 bounded by the arrival; report a stuck clear; battery tooling (final review I1–I4)"
 ```
+
+- [ ] **Round 3 (scoped re-review, 2026-09-23 16:26): two more false positives of `clear_failed`, and `--strict-config`**
+
+Ruling: `clear_failed` also requires `automation_age >= 420` (the first safety-net tick after a (re)load has automation
+age 120–420 s and performs the deferred settle itself; reporting a "stuck" clear there is a false push on every
+restart with a stale window) and the lock and switch not `unavailable` (an unreachable lock is "settle pending", not a
+stuck clear). Final line:
+
+```yaml
+      clear_failed: "{{ helper_ok and not activity_on and not w_none and live and exec_ts >= h_now + 300 and automation_age >= 420 and not is_state(lock_entity, 'unavailable') and not is_state(auto_lock_switch, 'unavailable') }}"
+```
+
+Tests (in `tests/test_12_window_failures.py`): a t13-shaped case (`policy(grace=False)`, door unlocked with a live
+window, H an hour past) asserting the first tick clears with no "could not end the passage window" notification and
+`hooks["notify"] == []`; a t17-shaped case (occupied, lock `unavailable` at H, three ticks) asserting only
+"settle pending" titles and `hooks["notify"] == []`. Mutation 34 "report a stuck clear on a restart or an unreachable
+lock": the final line → the round-2 line (without the three new terms). `pyproject.toml`: add
+`required_plugins = "pytest-timeout pytest-asyncio"` under `[tool.pytest.ini_options]` (an ini-file `--strict-config`
+only warns; `required_plugins` errors at startup when a plugin is missing). Spec §4.4 bullet: mention the two guards.
