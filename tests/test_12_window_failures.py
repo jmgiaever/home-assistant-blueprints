@@ -1,6 +1,8 @@
 """Task 4: a raising passage write leaves W recorded and the sensor off; the tick repairs and notifies (D29, D37)."""
 
-from .conftest import CLEAR, KITCHEN, STATE, VACATE, at, local_ts, open_data, w_is_none, w_ts
+from homeassistant.util import dt as dt_util
+
+from .conftest import CLEAR, KITCHEN, STATE, VACATE, at, local_ts, open_data, set_helper, w_is_none, w_ts
 from .fakes import LOCK, PASSAGE, FakeTTLock
 
 MIN = 60
@@ -156,3 +158,32 @@ async def test_t32_a_blocked_settle_is_not_a_stuck_clear_activity_on(hass, fake:
     await clock(55 * MIN)
     assert notifications["create"] == [] and hooks["notify"] == []
     assert hass.states.get(PASSAGE).state == "on"
+
+
+async def test_t32_the_first_tick_after_a_load_is_not_a_stuck_clear(hass, fake: FakeTTLock, policy, clock, notifications, hooks) -> None:
+    """The first tick after a (re)load performs the deferred settle itself, so it must not report a stuck clear (round 3)."""
+    await policy(grace=False)
+    fake.set_lock_state("unlocked")                       # occupied before the restart: its run writes a window
+    await hass.async_block_till_done()
+    await set_helper(hass, dt_util.utcnow().timestamp() - 3600)   # the restored helper says H is long past
+    fake.reset_calls()
+    await clock(9 * MIN)
+    assert CLEAR in fake.calls                            # the first tick after the grace settled
+    assert w_is_none(hass)
+    assert [c for c in notifications["create"] if c.data["title"] == "Cabin auto-lock: could not end the passage window"] == []
+    assert hooks["notify"] == []
+
+
+async def test_t32_an_unreachable_lock_is_settle_pending_not_a_stuck_clear(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """An unreachable lock is "settle pending", not a stuck clear, however long the window stays live (round 3)."""
+    freezer.move_to(at(14, 15))
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.set_lock_state("unavailable")
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    await clock(46 * MIN)                                 # H = 15:03:31: the settle defers
+    await clock(15 * MIN)                                 # three more ticks, all past H + 5 min
+    assert {c.data["title"] for c in notifications["create"]} == {"Cabin auto-lock: settle pending"}
+    assert hooks["notify"] == []

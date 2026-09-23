@@ -19,6 +19,7 @@ package = false
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "--strict-config"
+required_plugins = "pytest-timeout pytest-asyncio"
 # A test that parks an automation run on a wait (frozen clock) hangs forever in async_block_till_done;
 # a hang is a failure, which also makes the mutation check terminate.
 timeout = 120
