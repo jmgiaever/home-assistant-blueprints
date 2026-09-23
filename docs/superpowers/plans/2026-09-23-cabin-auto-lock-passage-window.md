@@ -2756,7 +2756,10 @@ sha256sum ~/Development/jmgiaever/home-assistant-blueprints/automation/cabin_aut
 
 Expected: lock/switch/passage sensor available (any value but `unavailable`), the vacancy helper present, the policy
 automation `on`, the probe automation present (to be removed). If the lock is `unavailable`, wait; do not deploy into
-an outage.
+an outage. Also print the live instance's current `input` dict from `automations.yaml` (`$CAB "sudo grep -A40
+'id: cabin_auto_lock_hytta' $C/automations.yaml"`) and confirm it carries no `notify_actions` / `on_*` hooks that the
+rewrite in step 3 would drop (final review, recommendation 5). If the auto-lock switch reads `off`, the first settle
+after the reload must re-arm it: that is the I1 path, fixed in Task 8.
 
 - [ ] **Step 2: Create the passage helper through the WebSocket API (no HA stop needed)**
 
