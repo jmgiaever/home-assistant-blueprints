@@ -2931,3 +2931,242 @@ anchor is missing, which is the check that the assembly matches.
 | §7 mutations | 5 | `scripts/mutation_check.py` (29) |
 | §8 deploy and battery | 6, 7 | B1–B8 |
 | Base behaviour kept (R0 push, D27 presence, label, explicit lock, night, trusted operators, queued settle guard) | 2 | test_02, test_04, test_06, test_08, test_09 unchanged in intent |
+
+---
+
+### Task 8: Final-review fix wave (one dispatch)
+
+**Why:** the whole-branch review of 97837ef..6c99126 (2026-09-23 14:52) found no critical path and four important
+findings, all adopted: I1 a raising clear skips the re-arm (the deploy is the likeliest trigger: the running blueprint
+leaves auto-lock off during a stay); I2 R5 has no structural bound; I3 a persistently raising clear is silent; I4 the
+battery can report a hang as a kill and its timeout dependency is transitive. Plus the minors adopted below.
+
+**Files:**
+- Modify: `automation/cabin_auto_lock.yaml`, `tests/test_05_settle.py`, `tests/test_07_stale_countdown.py`,
+  `tests/test_10_window.py`, `tests/test_12_window_failures.py`, `scripts/mutation_check.py`, `pyproject.toml`,
+  `uv.lock`, `README.md`, `docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md`
+
+- [ ] **Step 1: Write the failing tests**
+
+In `tests/test_10_window.py`: in `test_t35_settle_rearms_auto_lock_only_when_it_finds_it_off` change the expected
+list to `[LOCK_CALL, arm(30), CLEAR]`, and append:
+
+```python
+async def test_t35_a_raising_clear_does_not_skip_the_rearm(hass, fake: FakeTTLock, policy, clock) -> None:
+    """Bolt, then re-arm, then end the window: a clear that raises must not leave auto-lock off (final review I1)."""
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.set_switch(on=False)                             # disabled in the app during the stay
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    await clock(46 * MIN)                                 # the settle: bolt, re-arm, then the clear raises
+    assert fake.calls == [LOCK_CALL, arm(30), CLEAR]
+    assert hass.states.get(SWITCH).state == "on"
+    assert not w_is_none(hass) and hass.states.get(PASSAGE).state == "on"
+    await clock(5 * MIN)                                  # the next tick retries the clear
+    assert fake.calls == [LOCK_CALL, arm(30), CLEAR, CLEAR]
+    assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
+```
+
+In `tests/test_05_settle.py`, `test_t13_start_grace_then_safety_net`: the expected list becomes
+`[LOCK_CALL, arm(30), CLEAR]`.
+
+In `tests/test_07_stale_countdown.py` append:
+
+```python
+async def test_t11_repeated_auto_locks_are_undone_only_within_the_window_of_the_arrival(hass, fake: FakeTTLock, policy, clock) -> None:
+    """R5 is for the countdown of the arrival unlock; it must not loop for as long as echoes keep coming (final review I2)."""
+    await policy()
+    await arrive(hass, fake)                              # the passage sensor turned on now
+    await clock(30, step=30)
+    fake.auto_locked()
+    await hass.async_block_till_done()
+    fake.event("unlock by gateway")                       # the cloud echoing R5's unlock
+    await hass.async_block_till_done()
+    await clock(30, step=30)                              # +60 s
+    fake.auto_locked()
+    await hass.async_block_till_done()
+    fake.event("unlock by gateway")
+    await hass.async_block_till_done()
+    assert len(fake.calls_of("lock.unlock")) == 2
+    await clock(60, step=30)                              # +120 s: the arrival is older than the stale window
+    fake.auto_locked()
+    await hass.async_block_till_done()
+    assert len(fake.calls_of("lock.unlock")) == 2         # the previous unlock string is fresh, the arrival is not
+```
+
+In `tests/test_12_window_failures.py` append (add `hooks` to the fixtures it uses):
+
+```python
+async def test_t32_a_persistently_raising_clear_is_reported_after_five_minutes(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """A settle older than five minutes with a live window is a stuck clear: notify, retry, dismiss on success (final review I3)."""
+    freezer.move_to(at(14, 15))
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    fake.raise_on("ttlock.configure_passage_mode", times=3)
+    await clock(46 * MIN)                                 # the settle at 15:03:31: bolt, then the clear raises
+    assert fake.calls == VACATE
+    await clock(5 * MIN)                                  # the 15:05 tick: too early to call it stuck; retries (raises)
+    assert notifications["create"] == []
+    await clock(5 * MIN)                                  # the 15:10 tick: settled for more than 5 min, window live
+    assert [c.data["title"] for c in notifications["create"]] == ["Cabin auto-lock: could not end the passage window"]
+    assert len(hooks["notify"]) == 1
+    assert len(fake.calls_of("ttlock.configure_passage_mode")) == 3
+    await clock(5 * MIN)                                  # the 15:15 tick: the clear succeeds; the notification goes
+    assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
+    assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]
+```
+
+Run: `uv run pytest tests/test_10_window.py tests/test_05_settle.py tests/test_07_stale_countdown.py tests/test_12_window_failures.py -q`
+Expected RED: both T35 tests (call order), T13 (call order), the new T11 test (a third `lock.unlock`), the new T32
+test (no notification is ever created). Record the failing assertions.
+
+- [ ] **Step 2: Blueprint**
+
+1. **I1 — order inside the apply default branch:** move the whole `need_arm` block (from `- if:` with
+   `value_template: "{{ need_arm }}"` through its retry `wait_template`) to sit **before** the clear block (the one
+   introduced by the comment `# end the window; W is forgotten only AFTER the call returned (D29)`). Final order:
+   lock (+retry) → arm (+retry) → clear → `superseded`/`secure_failed` variables → `choose`. No text inside the moved
+   blocks changes.
+2. **I2 — R5 bound:** replace the R5 condition with
+
+```yaml
+        value_template: >-
+          {{ trigger.id == 'lock_event' and is_auto_lock and event_is_fresh and stale_countdown_unlock
+             and is_state(passage_mode_sensor, 'on') and previous_was_unlock
+             and (now() - trigger.from_state.last_changed).total_seconds() < stale_countdown_window
+             and (now() - (expand(passage_mode_sensor) | map(attribute='last_changed') | first | default(now()))).total_seconds() < stale_countdown_window }}
+```
+
+3. **I3 — a stuck clear:** in the window-geometry `variables:` block, after `window_failed`, add
+
+```yaml
+      clear_failed: "{{ not w_none and live and exec_ts >= h_now + 300 and automation_age >= 120 }}"
+```
+
+   and insert this block immediately after the arrival-window notification block (before the
+   `# ---- write the window` comment):
+
+```yaml
+  # ---- a settle could not end the window (the clear keeps failing): tell the household (D37) ----
+  - if:
+      - condition: template
+        value_template: "{{ clear_failed }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: "{{ notification_id }}"
+          title: "Cabin auto-lock: could not end the passage window"
+          message: >-
+            {{ lock_entity }} still holds a passage window although the cabin has settled (gateway or cloud).
+            Retrying every 5 minutes; the lock's own schedule ends the window at the latest at its written end.
+      - if:
+          - condition: template
+            value_template: "{{ trigger.id == 'safety_net' }}"
+        then:
+          - sequence: !input notify_actions
+            continue_on_error: true
+```
+
+   (It uses the settle notification id on purpose: the next successful settle's secure/dismiss step (D26) dismisses it.)
+4. **Minor — the weekday from the execution clock:** `today_key` becomes
+   `today_key: "{{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][(exec_ts | timestamp_custom('%u', true) | int) - 1] }}"`.
+
+Run the four test files again: green. Then `uv run pytest -q`: all green (185 expected: 180 + 5 new).
+
+- [ ] **Step 3: Battery tooling (I4) and three mutations**
+
+`pyproject.toml`: add `"pytest-timeout",` to the `dev` group (between the harness pin and `ruff`), and
+`addopts = "--strict-config"` under `[tool.pytest.ini_options]` (before `timeout = 120`). Run `uv lock` and
+`uv sync --group dev`; commit the updated `uv.lock`.
+
+`scripts/mutation_check.py`: the module docstring line "The anchor must occur exactly once in the blueprint." becomes
+"The anchor must occur at least once in the blueprint; every occurrence is replaced."; `run_suite()` returns `None`
+on `subprocess.TimeoutExpired` (type `int | None`); in `main()` replace the status line with
+
+```python
+            status = "TIMEOUT" if rc is None else ("killed" if rc != 0 else "SURVIVED")
+```
+
+(a `TIMEOUT` still counts as not survived). Append to `MUTATIONS`:
+
+```python
+    ("record W after the opening write (D29)",
+     "      - action: input_datetime.set_datetime\n"
+     "        target:\n"
+     "          entity_id: \"{{ passage_helper }}\"\n"
+     "        data:\n"
+     "          timestamp: \"{{ end_ts }}\"\n"
+     "      - action: ttlock.configure_passage_mode\n"
+     "        target:\n"
+     "          entity_id: \"{{ lock_entity }}\"\n"
+     "        data:\n"
+     "          enabled: true\n"
+     "          auto_unlock: false\n"
+     "          all_day: false\n"
+     "          start_time: \"{{ start_hhmm }}\"\n"
+     "          end_time: \"{{ end_hhmm }}\"\n"
+     "          days:\n"
+     "            - \"{{ today_key }}\"\n"
+     "        continue_on_error: true\n"
+     "      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"\n"
+     "        timeout: \"00:00:10\"\n"
+     "        continue_on_timeout: true\n",
+     "      - action: ttlock.configure_passage_mode\n"
+     "        target:\n"
+     "          entity_id: \"{{ lock_entity }}\"\n"
+     "        data:\n"
+     "          enabled: true\n"
+     "          auto_unlock: false\n"
+     "          all_day: false\n"
+     "          start_time: \"{{ start_hhmm }}\"\n"
+     "          end_time: \"{{ end_hhmm }}\"\n"
+     "          days:\n"
+     "            - \"{{ today_key }}\"\n"
+     "        continue_on_error: true\n"
+     "      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"\n"
+     "        timeout: \"00:00:10\"\n"
+     "        continue_on_timeout: true\n"
+     "      - action: input_datetime.set_datetime\n"
+     "        target:\n"
+     "          entity_id: \"{{ passage_helper }}\"\n"
+     "        data:\n"
+     "          timestamp: \"{{ end_ts }}\"\n"),
+    ("let R5 loop past the arrival",
+     "             and (now() - (expand(passage_mode_sensor) | map(attribute='last_changed') | first | default(now()))).total_seconds() < stale_countdown_window }}",
+     "             and true }}"),
+    ("never report a stuck clear",
+     "clear_failed: \"{{ not w_none and live and exec_ts >= h_now + 300 and automation_age >= 120 }}\"",
+     "clear_failed: \"{{ false }}\""),
+```
+
+Run `uv run python scripts/mutation_check.py` (about 20 min; run it in the foreground with a long timeout or in
+slices, but paste every line): expected `all 32 mutations killed`, no `TIMEOUT` line for a mutant that a test kills
+outright (two mutants are legitimately killed by the 120 s test timeout: "drop the 23:59 clamp" and "drop the night
+clamp"; they print `killed`, not `TIMEOUT`, because the per-test timeout makes the suite fail normally).
+
+- [ ] **Step 4: Docs**
+
+`docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md`:
+- line 4: "D28–D39" → "D28–D40".
+- §4.3, the `vacate()` definition: "→ `end_window()` → if the auto-lock switch is `off`: `configure_autolock(enabled: true, seconds: S)` (wait ≤ 10 s) → secure/dismiss (D26). Order: bolt first." becomes "→ if the auto-lock switch is `off`: `configure_autolock(enabled: true, seconds: S)` (wait ≤ 10 s) → `end_window()` → secure/dismiss (D26). Order: bolt, re-arm, then end the window: a clear that raises must never skip the re-arm (final review I1)."
+- §4.3 R5 row, conditions: append "; the passage sensor turned `on` less than 90 s ago (the arrival's own window), which bounds R5 by construction (final review I2)".
+- §4.4: add a bullet "- **Stuck clear (I3):** when a settle is older than 5 min (`exec_ts ≥ H + 300`) and the sensor still reads `on` with *W* recorded, a settle-id notification "could not end the passage window" is created before the retry (`notify_actions` from the tick); the next successful settle dismisses it (D26)."
+- D35 row: append to the decision "…, and the passage sensor turned on within the stale window".
+
+`README.md`, in "Before you create the automation", add as item 4: "4. If you update the blueprint file on an
+installation whose instance predates the two helpers, the automation shows as `unavailable` (no error is logged)
+until the instance is edited to fill the new required inputs."
+
+- [ ] **Step 5: Full verification and commit**
+
+```bash
+uv run ruff check .
+uv run pytest -q
+git add automation/cabin_auto_lock.yaml tests scripts/mutation_check.py pyproject.toml uv.lock README.md docs/superpowers/specs
+git commit -m "fix(cabin-auto-lock): re-arm before the clear; R5 bounded by the arrival; report a stuck clear; battery tooling (final review I1–I4)"
+```
