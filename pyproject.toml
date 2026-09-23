@@ -8,6 +8,7 @@ dependencies = []
 [dependency-groups]
 dev = [
   "pytest-homeassistant-custom-component==0.13.357",
+  "pytest-timeout",
   "ruff",
 ]
 
@@ -17,6 +18,7 @@ package = false
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = "--strict-config"
 # A test that parks an automation run on a wait (frozen clock) hangs forever in async_block_till_done;
 # a hang is a failure, which also makes the mutation check terminate.
 timeout = 120

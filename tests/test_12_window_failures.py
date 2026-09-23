@@ -110,3 +110,24 @@ async def test_t34_r5_stays_silent_after_a_raising_arrival_write(hass, fake: Fak
     fake.auto_locked()
     await hass.async_block_till_done()
     assert fake.calls == []                               # no unlock: the door stays locked (fail towards locked)
+
+
+async def test_t32_a_persistently_raising_clear_is_reported_after_five_minutes(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """A settle older than five minutes with a live window is a stuck clear: notify, retry, dismiss on success (final review I3)."""
+    freezer.move_to(at(14, 15))
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    fake.raise_on("ttlock.configure_passage_mode", times=3)
+    await clock(46 * MIN)                                 # the settle at 15:03:31: bolt, then the clear raises
+    assert fake.calls == VACATE
+    await clock(5 * MIN)                                  # the 15:05 tick: too early to call it stuck; retries (raises)
+    assert notifications["create"] == []
+    await clock(5 * MIN)                                  # the 15:10 tick: settled for more than 5 min, window live
+    assert [c.data["title"] for c in notifications["create"]] == ["Cabin auto-lock: could not end the passage window"]
+    assert len(hooks["notify"]) == 1
+    assert len(fake.calls_of("ttlock.configure_passage_mode")) == 3
+    await clock(5 * MIN)                                  # the 15:15 tick: the clear succeeds; the notification goes
+    assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
+    assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]

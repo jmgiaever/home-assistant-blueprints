@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Mutation check for automation/cabin_auto_lock.yaml (spec §7).
 
-Each mutation is a (name, anchor, replacement). The anchor must occur exactly once in the blueprint.
-The mutated blueprint is written to a temp copy of the repo and the test suite must go RED.
+Each mutation is a (name, anchor, replacement). The anchor must occur at least once in the blueprint;
+every occurrence is replaced. The mutated blueprint is written to a temp copy of the repo and the test
+suite must go RED.
 """
 
 from __future__ import annotations
@@ -145,18 +146,65 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("write a window that ends before it starts",
      "value_template: \"{{ window_due and end_ts > start_ts }}\"",
      "value_template: \"{{ window_due }}\""),
+    ("record W after the opening write (D29)",
+     "      - action: input_datetime.set_datetime\n"
+     "        target:\n"
+     "          entity_id: \"{{ passage_helper }}\"\n"
+     "        data:\n"
+     "          timestamp: \"{{ end_ts }}\"\n"
+     "      - action: ttlock.configure_passage_mode\n"
+     "        target:\n"
+     "          entity_id: \"{{ lock_entity }}\"\n"
+     "        data:\n"
+     "          enabled: true\n"
+     "          auto_unlock: false\n"
+     "          all_day: false\n"
+     "          start_time: \"{{ start_hhmm }}\"\n"
+     "          end_time: \"{{ end_hhmm }}\"\n"
+     "          days:\n"
+     "            - \"{{ today_key }}\"\n"
+     "        continue_on_error: true\n"
+     "      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"\n"
+     "        timeout: \"00:00:10\"\n"
+     "        continue_on_timeout: true\n",
+     "      - action: ttlock.configure_passage_mode\n"
+     "        target:\n"
+     "          entity_id: \"{{ lock_entity }}\"\n"
+     "        data:\n"
+     "          enabled: true\n"
+     "          auto_unlock: false\n"
+     "          all_day: false\n"
+     "          start_time: \"{{ start_hhmm }}\"\n"
+     "          end_time: \"{{ end_hhmm }}\"\n"
+     "          days:\n"
+     "            - \"{{ today_key }}\"\n"
+     "        continue_on_error: true\n"
+     "      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"\n"
+     "        timeout: \"00:00:10\"\n"
+     "        continue_on_timeout: true\n"
+     "      - action: input_datetime.set_datetime\n"
+     "        target:\n"
+     "          entity_id: \"{{ passage_helper }}\"\n"
+     "        data:\n"
+     "          timestamp: \"{{ end_ts }}\"\n"),
+    ("let R5 loop past the arrival",
+     "             and (now() - (expand(passage_mode_sensor) | map(attribute='last_changed') | first | default(now()))).total_seconds() < stale_countdown_window }}",
+     "             and true }}"),
+    ("never report a stuck clear",
+     "clear_failed: \"{{ not w_none and live and exec_ts >= h_now + 300 and automation_age >= 120 }}\"",
+     "clear_failed: \"{{ false }}\""),
 ]
 
 
-def run_suite(repo_copy: pathlib.Path) -> int:
-    """Exit code of the suite on the mutated copy; a suite that does not finish within 30 minutes counts as red."""
+def run_suite(repo_copy: pathlib.Path) -> int | None:
+    """Exit code of the suite on the mutated copy, or None when it did not finish within 30 minutes."""
     try:
         return subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests"],
             cwd=repo_copy, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800,
         ).returncode
     except subprocess.TimeoutExpired:
-        return 1
+        return None
 
 
 def main() -> int:
@@ -173,7 +221,7 @@ def main() -> int:
                 continue
             target.write_text(original.replace(anchor, replacement))   # replaces every occurrence (the retry guard appears twice)
             rc = run_suite(copy)
-            status = "killed" if rc != 0 else "SURVIVED"
+            status = "TIMEOUT" if rc is None else ("killed" if rc != 0 else "SURVIVED")
             print(f"{status:9s} {name}")
             if rc == 0:
                 problems.append(f"SURVIVED {name}")

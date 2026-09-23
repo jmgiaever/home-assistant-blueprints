@@ -63,3 +63,24 @@ async def test_t11_undo_does_not_ping_pong(hass, fake: FakeTTLock, policy, clock
     await hass.async_block_till_done()
     assert len(fake.calls_of("lock.unlock")) == 1
     assert fake.calls_of("ttlock.configure_passage_mode") == []   # the window is live: nothing to write
+
+
+async def test_t11_repeated_auto_locks_are_undone_only_within_the_window_of_the_arrival(hass, fake: FakeTTLock, policy, clock) -> None:
+    """R5 is for the countdown of the arrival unlock; it must not loop for as long as echoes keep coming (final review I2)."""
+    await policy()
+    await arrive(hass, fake)                              # the passage sensor turned on now
+    await clock(30, step=30)
+    fake.auto_locked()
+    await hass.async_block_till_done()
+    fake.event("unlock by gateway")                       # the cloud echoing R5's unlock
+    await hass.async_block_till_done()
+    await clock(30, step=30)                              # +60 s
+    fake.auto_locked()
+    await hass.async_block_till_done()
+    fake.event("unlock by gateway")
+    await hass.async_block_till_done()
+    assert len(fake.calls_of("lock.unlock")) == 2
+    await clock(60, step=30)                              # +120 s: the arrival is older than the stale window
+    fake.auto_locked()
+    await hass.async_block_till_done()
+    assert len(fake.calls_of("lock.unlock")) == 2         # the previous unlock string is fresh, the arrival is not

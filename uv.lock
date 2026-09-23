@@ -1092,6 +1092,7 @@ source = { virtual = "." }
 [package.dev-dependencies]
 dev = [
     { name = "pytest-homeassistant-custom-component" },
+    { name = "pytest-timeout" },
     { name = "ruff" },
 ]
 
@@ -1100,6 +1101,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest-homeassistant-custom-component", specifier = "==0.13.357" },
+    { name = "pytest-timeout" },
     { name = "ruff" },
 ]
 

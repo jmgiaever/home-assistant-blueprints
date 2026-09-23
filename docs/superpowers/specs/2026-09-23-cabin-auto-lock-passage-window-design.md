@@ -1,7 +1,7 @@
 # Cabin auto-lock policy — amendment 1: passage-window occupancy
 
 **Status:** draft for review, 2026-09-23. Amends `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md` (the
-*base spec*). Where this document is silent, the base spec stands. Decisions continue the base numbering (D28–D39);
+*base spec*). Where this document is silent, the base spec stands. Decisions continue the base numbering (D28–D40);
 a decision here that names a base decision replaces it.
 **Evidence:** `docs/superpowers/spikes/2026-09-22-passage-mode-spike.md` and the acceptance report
 `docs/superpowers/acceptance/2026-09-17-cabin-auto-lock-hytta.md`.
@@ -122,8 +122,9 @@ continuous activity, ~50 on a fully active day, plus one at arrival and one at t
 
 ### 4.3 Rules (replaces base §4.3's table; helpers as defined there)
 
-`vacate()` = lock the bolt if not `locked` (wait ≤ 10 s) → `end_window()` → if the auto-lock switch is `off`:
-`configure_autolock(enabled: true, seconds: S)` (wait ≤ 10 s) → secure/dismiss (D26). Order: bolt first.
+`vacate()` = lock the bolt if not `locked` (wait ≤ 10 s) → if the auto-lock switch is `off`:
+`configure_autolock(enabled: true, seconds: S)` (wait ≤ 10 s) → `end_window()` → secure/dismiss (D26). Order: bolt,
+re-arm, then end the window: a clear that raises must never skip the re-arm (final review I1).
 `rest()` = the same, but the bolt only if `resting_lock_bolt`. The window **always** ends (D33).
 `classify()`, `apply()`, `label()`, `refresh_label()` unchanged.
 
@@ -134,7 +135,7 @@ continuous activity, ~50 on a fully active day, plus one at arrival and one at t
 | **R2** | Vacate now | `EXPLICIT_LOCK` string | — | `vacate()`; `H := now`; `refresh_label()` |
 | **R3** | Settle + refresh label | time reaches *H*; lock entity returns from `unavailable`; safety net every 5 min; HA start (label only, + 2 min grace) | — | when `now ≥ H`, no activity sensor `on`, grace passed: if the lock, the passage sensor **or** the switch is `unavailable` → "settle pending" notification; else `apply(classify())`. When `now < H` (occupied): the safety-net repair of §4.2 and the notification projection of §4.4. Then always `refresh_label()`. **The passage sensor never suppresses a settle** |
 | **R4** | Vacate at night | time equals the night time | night enabled | `vacate()`; `refresh_label()` |
-| **R5** | Undo stale countdown | `AUTO_LOCK` string | enabled; **passage sensor `on`**; previous value `UNLOCK` and changed < 90 s ago | `lock.unlock` once |
+| **R5** | Undo stale countdown | `AUTO_LOCK` string | enabled; **passage sensor `on`**; previous value `UNLOCK` and changed < 90 s ago; the passage sensor turned `on` less than 90 s ago (the arrival's own window), which bounds R5 by construction (final review I2) | `lock.unlock` once |
 
 Why R5's guard is the sensor: the sensor turns on synchronously when the arrival write succeeds (1–2 s after the
 unlock) and the countdown relocks at +30 s, so a successful write always satisfies it; a failed write leaves the
@@ -164,6 +165,9 @@ first, and the safety net covers a missed one).
 - A failed **clear** (settle) keeps *W*; the door is already locked by the preceding `lock.lock`; the next tick
   retries. If the clear fails for good and HA dies later, a stale window remains on that weekday: a credentialed unlock
   during `[start, W]` on that weekday stays open until *W*. Bounded hole, ≤ the window's length, one weekday.
+- **Stuck clear (I3):** when a settle is older than 5 min (`exec_ts ≥ H + 300`) and the sensor still reads `on` with
+  *W* recorded, a settle-id notification "could not end the passage window" is created before the retry
+  (`notify_actions` from the tick); the next successful settle dismisses it (D26).
 - The "settle pending" branch adds the passage sensor to the unreachable check (it shares the integration's
   availability).
 - Upstream follow-up (not depended on): a PR to `hass-ttlock` deriving `RequestFailed` from `HomeAssistantError`
@@ -303,7 +307,7 @@ condition of the notification.
 | D32 | HA **never disarms** auto-lock; a settle re-arms it at *S* only when it finds the switch off | Auto-lock is the last line of defence when HA and the window are gone; re-arming only at settles avoids fighting a person who disabled it in the app during a stay while still restoring it before the cabin is left |
 | D33 | Resting policy reduced to `resting_lock_bolt`; the window always ends at a settle. Amends D24 | With auto-lock always armed the arm/seconds options have no meaning, and keeping a window open past a settle would give at most `slack` extra minutes, not the "door free while the household is around" D24 wanted; that policy needs a keep-alive loop and is future work |
 | D34 | The passage sensor is HA's own window indicator, **required**; it never suppresses a settle; guest hours (D8) withdrawn | The lock holds one schedule; the blueprint now owns it. Hytta has no guest hours; merging a guest schedule into the window is a future input |
-| D35 | R5's guard is "passage sensor on" (was "auto-lock off"). Amends D9 | The countdown is not cancelled by the window write (spike check 2); the sensor turns on synchronously when the write succeeded and stays off when it failed, so the guard is exact and fails towards locked |
+| D35 | R5's guard is "passage sensor on" (was "auto-lock off"), and the passage sensor turned on within the stale window. Amends D9 | The countdown is not cancelled by the window write (spike check 2); the sensor turns on synchronously when the write succeeded and stays off when it failed, so the guard is exact and fails towards locked |
 | D36 | The `ha_start` run records a boot mark in the passage helper; the first settle that sees it ends the window unconditionally (deferred while the lock is unreachable); other settles end it when *W* ≠ none or the sensor is on | HA may die with a window live and lose the last helper write; one write per start closes that hole without a periodic write. Keyed to the start trigger because an age-based rule fires after every reload and cannot tell a start apart (found by the tests, 2026-09-23) |
 | D37 | The arrival-window failure notification is a lazy projection (window recorded, sensor off, ≥ 30 s old), dismissed by a run that started with such a stale window and ended with the sensor on or *W* none | The failing run cannot post anything (it is dead at the call); a projection evaluated by every later run needs no state and cannot outlive a repaired window (same shape as D26). Dismissing on every tick was rejected: it is noise in every trace and made exact-call tests meaningless |
 | D38 | Rate limits come from structure (one attempt per unlock, per `slack`, per tick), not from a backoff timestamp | A backoff needs a "last attempt" record; the helper's `last_changed` does not move when the same value is rewritten, so a timestamp-based backoff would either loop or need a third helper |

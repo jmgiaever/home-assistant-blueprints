@@ -219,7 +219,7 @@ async def test_t13_start_grace_then_safety_net(hass, fake: FakeTTLock, policy, c
     await clock(110)
     assert fake.calls == []                               # inside the 2-minute grace
     await clock(7 * MIN)                                  # a safety-net tick after the grace
-    assert fake.calls == [LOCK_CALL, CLEAR, arm(30)]
+    assert fake.calls == [LOCK_CALL, arm(30), CLEAR]
 
 
 async def test_t17_lock_unavailable_at_h_notifies_then_settles_when_back(hass, fake: FakeTTLock, policy, clock, notifications) -> None:

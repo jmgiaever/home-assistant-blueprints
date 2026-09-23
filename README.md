@@ -33,6 +33,8 @@ overwritten; the lock holds one schedule.
    want other automations (heating, lights) to follow the cabin state. The blueprint writes it and never reads it.
 3. Make sure the TTLock integration's webhook is registered (Settings → Integrations → TTLock → "Webhook registered"),
    otherwise lock events arrive only with the poll.
+4. If you update the blueprint file on an installation whose instance predates the two helpers, the automation shows
+   as `unavailable` (no error is logged) until the instance is edited to fill the new required inputs.
 
 ### Inputs
 

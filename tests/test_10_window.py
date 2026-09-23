@@ -85,7 +85,7 @@ async def test_t35_settle_rearms_auto_lock_only_when_it_finds_it_off(hass, fake:
     await hass.async_block_till_done()
     fake.reset_calls()
     await clock(46 * MIN)
-    assert fake.calls == [LOCK_CALL, CLEAR, arm(30)]
+    assert fake.calls == [LOCK_CALL, arm(30), CLEAR]
     assert hass.states.get(SWITCH).state == "on" and hass.states.get(SWITCH).attributes["seconds"] == 30
     assert fake.disarms == 0
 
@@ -129,3 +129,21 @@ async def test_t40_unavailable_passage_sensor_counts_as_unreachable_at_a_settle(
     await hass.async_block_till_done()
     assert fake.calls == []
     assert notifications["create"][0].data["title"] == "Cabin auto-lock: settle pending"
+
+
+async def test_t35_a_raising_clear_does_not_skip_the_rearm(hass, fake: FakeTTLock, policy, clock) -> None:
+    """Bolt, then re-arm, then end the window: a clear that raises must not leave auto-lock off (final review I1)."""
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.set_switch(on=False)                             # disabled in the app during the stay
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    await clock(46 * MIN)                                 # the settle: bolt, re-arm, then the clear raises
+    assert fake.calls == [LOCK_CALL, arm(30), CLEAR]
+    assert hass.states.get(SWITCH).state == "on"
+    assert not w_is_none(hass) and hass.states.get(PASSAGE).state == "on"
+    await clock(5 * MIN)                                  # the next tick retries the clear
+    assert fake.calls == [LOCK_CALL, arm(30), CLEAR, CLEAR]
+    assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
