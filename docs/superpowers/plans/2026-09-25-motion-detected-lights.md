@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-motion-detected-lights-design.md` — read it first. F1–F12, D1–D24, T1–T18, V1–V5 and A1–A9 below refer to it. **Appendix A** of this plan is the finished blueprint; Tasks 1–8 build it step by step.
 
-**How this plan was checked (2026-09-25):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8, applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (64 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; and all 21 mutations of Task 11 are killed. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
+**How this plan was checked (2026-09-25):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8, applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (64 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 21 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
 
 ## Global Constraints
 
@@ -1872,24 +1872,26 @@ git commit -m "feat(motion-detected-lights): string inputs, failing lights never
 - Create: `tests/motion_lights/rooms.yaml`, `tests/motion_lights/test_09_rooms.py`
 
 **Interfaces:**
-- Produces: `rooms.yaml`, keyed by the live object id without `_motion_active_lights` (`hallway`, `inner_living_room`, `living_room`, `laundry_room`, `master_bathroom`, `kitchen`, `entrance_hall`); per room `file`, `alias`, `trigger_sensors`, `synced_lights`, `hold_before_dim`, `hold_conditions`. Task 10's script and Task 13 read it.
+- Produces: `rooms.yaml`, keyed by the automation's object id without `_motion_active_lights` (`hallway`, `dining_room`, `living_room`, `laundry_room`, `master_bathroom`, `kitchen`, `entrance_hall`); per room `file`, `id`, `alias`, `trigger_sensors`, `synced_lights`, `hold_before_dim`, `hold_conditions`. Task 10's script and Task 13 read it.
 
-The values come from the live files (read 2026-09-25) and the choices in spec D19. The bathroom's speaker condition (`playing`) is provisional until V4 is checked in acceptance.
+The entity ids are today's, from the entity registry (spec §2, 2026-09-26): six ids in the 2024 files no longer exist, the Inner living room is now the Dining room (D25) and its file keeps its path. Holds follow D19/D25. The bathroom's speaker condition (`playing`) is provisional until V4, and its 60 % humidity threshold until V6.
 
 - [ ] **Step 1: Write the room data**
 
 `tests/motion_lights/rooms.yaml`:
 
 ```yaml
-# The seven home automations after the migration (spec §8 step 3, D19).
+# The seven home automations after the migration (spec §8 step 3, D19, D25).
 #
 # `file` is relative to /var/snap/home-assistant-snap/current on the home instance. At deploy,
-# scripts/migrate_motion_rooms.py removes after_wait_actions and wait_actions_before_dim from each
-# automation's inputs and appends hold_before_dim and hold_conditions from here; every other input and
-# comment in the file stays as it is. alias, trigger_sensors and synced_lights are the live values (read
-# 2026-09-25); tests/motion_lights/test_09_rooms.py runs them.
+# scripts/migrate_motion_rooms.py sets id/alias (where they differ), replaces trigger_sensors and
+# synced_lights, removes after_wait_actions and wait_actions_before_dim, and appends hold_before_dim and
+# hold_conditions; every other input and comment in the file stays as it is. The entity ids are the ones
+# in the entity registry on 2026-09-26; the 2024 files still name five lights and a sensor that no longer
+# exist (spec §2). tests/motion_lights/test_09_rooms.py runs every room.
 hallway:
   file: setup/public/Hallway/hallway_lights.yaml
+  id: hallway_motion_active_lights
   alias: "Hallway: Motion active lights"
   trigger_sensors:
     - binary_sensor.hallway_motion_sensor_motion_detection
@@ -1901,13 +1903,14 @@ hallway:
     - condition: state
       entity_id: input_boolean.housekeeping_mode
       state: "on"
-inner_living_room:
+dining_room:  # was "Inner living room" (renamed, D25); the file keeps its path
   file: setup/public/Inner living room/inner_living_room_lights.yaml
-  alias: "Inner living room: Motion active lights"
+  id: dining_room_motion_active_lights
+  alias: "Dining room: Motion active lights"
   trigger_sensors:
-    - binary_sensor.inner_living_room_motion_sensor_motion_detection
+    - binary_sensor.dining_room_motion_sensor_motion_detection
   synced_lights:
-    - light.inner_living_room_chandelier_light
+    - light.dining_room_chandelier_light
   hold_before_dim: false
   hold_conditions:
     - condition: state
@@ -1918,22 +1921,23 @@ inner_living_room:
       state: "on"
 living_room:
   file: setup/public/Living room/living_room_lights.yaml
+  id: living_room_motion_active_lights
   alias: "Living room: Motion active lights"
   trigger_sensors:
     - binary_sensor.living_room_motion_sensor_motion_detection
   synced_lights:
     - light.living_room_chandelier_light
-    - light.living_room_piano_light
   hold_before_dim: true
   hold_conditions:
     - condition: state
       entity_id: input_boolean.housekeeping_mode
       state: "on"
     - condition: state
-      entity_id: binary_sensor.inner_living_room_motion_sensor_motion_detection
+      entity_id: binary_sensor.dining_room_motion_sensor_motion_detection
       state: "on"
 laundry_room:
   file: setup/public/Laundry room/laundry_room_lights.yaml
+  id: laundry_room_motion_active_lights
   alias: "Laundry room: Motion active lights"
   trigger_sensors:
     - binary_sensor.laundry_room_motion_sensor_motion_detection
@@ -1946,30 +1950,32 @@ laundry_room:
       state: "on"
 master_bathroom:
   file: setup/public/Master bathroom/master_bathroom_lights.yaml
+  id: master_bathroom_motion_active_lights
   alias: "Master bathroom: Motion active lights"
   trigger_sensors:
     - binary_sensor.master_bathroom_motion_sensor_motion_detection
   synced_lights:
-    - light.master_bathroom_ceiling_light
+    - light.master_bathroom_ceiling_lights
   hold_before_dim: true
   hold_conditions:
     - condition: state
       entity_id: input_boolean.housekeeping_mode
       state: "on"
-    - condition: template
-      value_template: "{{ states('sensor.master_bathroom_humidity_change') | float(0) > 0 }}"
+    - condition: template  # 60 % is a guess: 40-54 % over 10 days without a shower (V6)
+      value_template: "{{ states('sensor.master_bathroom_motion_sensor_humidity') | float(0) > 60 }}"
     - condition: state
       entity_id: media_player.master_bathroom_speaker
       state: playing
 kitchen:
   file: setup/public/Kitchen/kitchen_lights.yaml
+  id: kitchen_motion_active_lights
   alias: "Kitchen: Motion active lights"
   trigger_sensors:
     - binary_sensor.kitchen_motion_sensor_motion_detection
   synced_lights:
-    - light.kitchen_counter_light
+    - light.kitchen_counter_lights
     - light.kitchen_dining_table_light
-    - light.kitchen_stairway_light
+    - light.kitchen_stairway_lights
   hold_before_dim: false
   hold_conditions:
     - condition: state
@@ -1977,6 +1983,7 @@ kitchen:
       state: "on"
 entrance_hall:
   file: setup/public/Entrance/hall_lights.yaml
+  id: entrance_hall_motion_active_lights
   alias: "Entrance - Hall: Motion active lights"
   trigger_sensors:
     - binary_sensor.entrance_motion_sensor_motion_detection
@@ -2008,7 +2015,7 @@ from .fakes import FakeLights
 
 ROOMS: dict[str, dict] = yaml.safe_load((pathlib.Path(__file__).parent / "rooms.yaml").read_text())
 HOUSEKEEPING_MODE = "input_boolean.housekeeping_mode"
-HUMIDITY = "sensor.master_bathroom_humidity_change"
+HUMIDITY = "sensor.master_bathroom_motion_sensor_humidity"
 SPEAKER = "media_player.master_bathroom_speaker"
 
 
@@ -2031,17 +2038,18 @@ async def house(hass: HomeAssistant, lights: FakeLights, room, *keys: str) -> No
         for light in ROOMS[key]["synced_lights"]:
             lights.add(light)
     hass.states.async_set(HOUSEKEEPING_MODE, "on")
-    hass.states.async_set(HUMIDITY, "0")
+    hass.states.async_set(HUMIDITY, "47")  # the bathroom's median over 10 days
     hass.states.async_set(SPEAKER, "idle")
     await room(automations=[room_automation(key) for key in keys])
 
 
 def test_t17_every_live_automation_is_covered() -> None:
     assert sorted(ROOMS) == [
-        "entrance_hall", "hallway", "inner_living_room", "kitchen", "laundry_room", "living_room", "master_bathroom",
+        "dining_room", "entrance_hall", "hallway", "kitchen", "laundry_room", "living_room", "master_bathroom",
     ]
-    for key in ROOMS:
-        assert automation_of(key) == f"automation.{key}_motion_active_lights"  # the live entity ids
+    for key, cfg in ROOMS.items():
+        assert cfg["id"] == f"{key}_motion_active_lights"
+        assert automation_of(key) == f"automation.{key}_motion_active_lights"
 
 
 @pytest.mark.parametrize("key", sorted(ROOMS))
@@ -2062,20 +2070,20 @@ async def test_t17_each_room_holds_while_housekeeping_mode_is_on(
     assert current(hass, automation_of(key)) == 0
 
 
-async def test_t17_the_bathroom_holds_while_humidity_rises_or_music_plays(
+async def test_t17_the_bathroom_holds_while_it_is_humid_or_music_plays(
     hass: HomeAssistant, lights: FakeLights, room, clock
 ) -> None:
     await house(hass, lights, room, "master_bathroom")
     await set_state(hass, HOUSEKEEPING_MODE, "off")
     light = ROOMS["master_bathroom"]["synced_lights"][0]
     sensor = ROOMS["master_bathroom"]["trigger_sensors"][0]
-    await set_state(hass, HUMIDITY, "2.5")  # the shower is running
+    await set_state(hass, HUMIDITY, "75")  # a shower
     await set_state(hass, SPEAKER, "playing")
     await set_state(hass, sensor, "on")
     await set_state(hass, sensor, "off")
     await clock(300)
     assert lights.brightness(light) == 255
-    await set_state(hass, HUMIDITY, "-1.0")  # the shower is off, humidity falls
+    await set_state(hass, HUMIDITY, "50")  # the steam is gone
     await clock(300)
     assert lights.brightness(light) == 255  # the music still holds
     await set_state(hass, SPEAKER, "idle")
@@ -2096,35 +2104,37 @@ async def test_t17_an_unavailable_humidity_sensor_does_not_hold_the_bathroom(
     assert lights.brightness(ROOMS["master_bathroom"]["synced_lights"][0]) == DIMMED
 
 
-async def test_t17_the_living_rooms_keep_each_other_lit(hass: HomeAssistant, lights: FakeLights, room, clock) -> None:
-    await house(hass, lights, room, "living_room", "inner_living_room")
+async def test_t17_the_living_room_and_dining_room_keep_each_other_lit(
+    hass: HomeAssistant, lights: FakeLights, room, clock
+) -> None:
+    await house(hass, lights, room, "living_room", "dining_room")
     await set_state(hass, HOUSEKEEPING_MODE, "off")
     living = ROOMS["living_room"]["trigger_sensors"][0]
-    inner = ROOMS["inner_living_room"]["trigger_sensors"][0]
+    dining = ROOMS["dining_room"]["trigger_sensors"][0]
     await set_state(hass, living, "on")
-    await set_state(hass, inner, "on")
-    await set_state(hass, living, "off")  # people only in the inner room
+    await set_state(hass, dining, "on")
+    await set_state(hass, living, "off")  # people only in the dining room
     await clock(300)
     assert all(lights.brightness(light) == 255 for light in ROOMS["living_room"]["synced_lights"])
-    await set_state(hass, inner, "off")
+    await set_state(hass, dining, "off")
     await clock(30 + 60 + 1)
-    for key in ("living_room", "inner_living_room"):
+    for key in ("living_room", "dining_room"):
         assert not any(lights.is_on(light) for light in ROOMS[key]["synced_lights"])
         assert current(hass, automation_of(key)) == 0
 
 
-async def test_t17_the_inner_room_holds_dimmed_while_the_living_room_is_in_use(
+async def test_t17_the_dining_room_holds_dimmed_while_the_living_room_is_in_use(
     hass: HomeAssistant, lights: FakeLights, room, clock
 ) -> None:
     """The consequence accepted in spec §4.2: the hold position is per room, not per condition."""
-    await house(hass, lights, room, "living_room", "inner_living_room")
+    await house(hass, lights, room, "living_room", "dining_room")
     await set_state(hass, HOUSEKEEPING_MODE, "off")
     living = ROOMS["living_room"]["trigger_sensors"][0]
-    inner = ROOMS["inner_living_room"]["trigger_sensors"][0]
-    chandelier = ROOMS["inner_living_room"]["synced_lights"][0]
-    await set_state(hass, inner, "on")
+    dining = ROOMS["dining_room"]["trigger_sensors"][0]
+    chandelier = ROOMS["dining_room"]["synced_lights"][0]
+    await set_state(hass, dining, "on")
     await set_state(hass, living, "on")
-    await set_state(hass, inner, "off")  # people only in the living room
+    await set_state(hass, dining, "off")  # people only in the living room
     await clock(300)
     assert lights.brightness(chandelier) == DIMMED
     await set_state(hass, living, "off")
@@ -2134,7 +2144,7 @@ async def test_t17_the_inner_room_holds_dimmed_while_the_living_room_is_in_use(
 
 - [ ] **Step 3: Run them**
 
-Run: `uv run pytest tests/motion_lights/test_09_rooms.py -q` → Expected: 12 passed. (The blueprint is complete, so these pass at once: they check the room data, not new blueprint code. To see one fail, change `hold_before_dim: false` to `true` for `kitchen`, run, see `test_t17_each_room_holds_while_housekeeping_mode_is_on[kitchen]` fail, and change it back.)
+Run: `uv run pytest tests/motion_lights/test_09_rooms.py -q` → Expected: 12 passed. (The blueprint is complete, so these pass at once: they check the room data, not new blueprint code. To see one fail, change `hold_before_dim: false` to `true` for `kitchen`, run, see `test_t17_each_room_holds_while_housekeeping_mode_is_on[kitchen]` fail, and change it back.) Note that `test_t17_every_live_automation_is_covered` also pins each room's `id` to its key, which Task 13 relies on.
 
 - [ ] **Step 4: Commit**
 
@@ -2152,14 +2162,19 @@ git commit -m "test(motion-detected-lights): the seven home automations as migra
 
 **Interfaces:**
 - Consumes: `tests/motion_lights/rooms.yaml` (Task 9).
-- Produces: `migrate(text: str, room: dict) -> str` (raises `ValueError` when the file has no or several automations using the blueprint, when it is already migrated, or when the result does not read back as intended), `render_holds(room: dict, indent: int) -> list[str]`, `main(argv) -> int`; CLI `uv run python scripts/migrate_motion_rooms.py SRC DST [--rooms FILE] [--only KEY …]`. It edits text, not parsed YAML, so every other line and comment of a room file survives; it never writes to SRC.
+- Produces: `migrate(text: str, room: dict) -> str`, which in the one automation using the blueprint sets `id`/`alias` where they differ, replaces `trigger_sensors` and `synced_lights` in place, removes `after_wait_actions` and `wait_actions_before_dim` with everything nested under them, and appends the two hold inputs (raises `ValueError` when the file has no or several automations using the blueprint, is already migrated, or does not read back as intended); `render_holds(room: dict, indent: int) -> list[str]`; `main(argv) -> int`; CLI `uv run python scripts/migrate_motion_rooms.py SRC DST [--rooms FILE] [--only KEY …]`. It edits text, not parsed YAML, so every other line and comment survives (a comment at the inputs' own indent belongs to the next input, a deeper one to the removed block); it copes with files that end without a newline; it never writes to SRC.
+
+The test fixtures are the live room files as fetched on 2026-09-26, so the tests show the exact diffs the deploy will make.
 
 - [ ] **Step 1: Write the failing tests**
 
 `tests/motion_lights/test_10_migration.py`:
 
 ```python
-"""scripts/migrate_motion_rooms.py on room files shaped like the live ones (read 2026-09-25)."""
+"""scripts/migrate_motion_rooms.py on the live room files (copied read-only from the home instance, 2026-09-26).
+
+The live files end without a newline after their last line; the fixtures keep that.
+"""
 
 import importlib.util
 import pathlib
@@ -2173,11 +2188,12 @@ migration = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(migration)
 
 ROOMS: dict[str, dict] = yaml.safe_load((pathlib.Path(__file__).parent / "rooms.yaml").read_text())
+REQUIRE = "# Require: https://github.com/jmgiaever/home-assistant-blueprints/blob/master/automation/motion_detected_lights.yaml\n"
 
-HALLWAY = """\
-automation hallway:
-  - id: hallway_motion_active_lights
-    alias: 'Hallway: Motion active lights'
+HALLWAY = REQUIRE + """\
+automation:
+  - id: 'hallway_motion_active_lights'
+    alias: "Hallway: Motion active lights"
     description: ''
     use_blueprint:
       path: motion_detected_lights.yaml
@@ -2189,16 +2205,16 @@ automation hallway:
           - light.hallway_ceiling_light
         #illuminance_sensors:
         #  - sensor.hallway_motion_sensor_illuminance
+        #  - sensor.hallway_stairway_motion_sensor_illuminance
         #illuminance_threshold: 9
         after_wait_actions:
           wait_template: "{{ is_state('input_boolean.housekeeping_mode', 'off') }}"
-        delay: 3
-"""
+        delay: 3"""
 
-HALLWAY_MIGRATED = """\
-automation hallway:
-  - id: hallway_motion_active_lights
-    alias: 'Hallway: Motion active lights'
+HALLWAY_MIGRATED = REQUIRE + """\
+automation:
+  - id: 'hallway_motion_active_lights'
+    alias: "Hallway: Motion active lights"
     description: ''
     use_blueprint:
       path: motion_detected_lights.yaml
@@ -2210,6 +2226,7 @@ automation hallway:
           - light.hallway_ceiling_light
         #illuminance_sensors:
         #  - sensor.hallway_motion_sensor_illuminance
+        #  - sensor.hallway_stairway_motion_sensor_illuminance
         #illuminance_threshold: 9
         delay: 3
         hold_before_dim: true
@@ -2219,9 +2236,56 @@ automation hallway:
             state: 'on'
 """
 
-LIVING = """\
-automation living room:
-  - id: living_room_motion_active_lights
+INNER_LIVING_ROOM = REQUIRE + """\
+automation:
+  - id: 'inner_living_room_motion_active_lights'
+    alias: 'Inner living room: Motion active lights'
+    use_blueprint:
+      path: motion_detected_lights.yaml
+      input:
+        trigger_sensors:
+          - binary_sensor.inner_living_room_motion_sensor_motion_detection
+          #- binary_sensor.test_on_off_bool
+        synced_lights:
+          - light.inner_living_room_chandelier_light
+        #illuminance_sensors:
+        #  - sensor.inner_living_room_motion_sensor_illuminance
+        #illuminance_threshold: 10
+        after_wait_actions:
+          - wait_template: "{{ is_state('input_boolean.housekeeping_mode', 'off') }}"
+          # Our living rooms are «open» between. Wait until motion in both are off to turn off the lights
+          # - wait_template: "{{ is_state_attr('automation.living_room_motion_active_lights', 'current', 0) }}"
+        wait_actions_before_dim: []
+        delay: 1"""
+
+DINING_ROOM_MIGRATED = REQUIRE + """\
+automation:
+  - id: dining_room_motion_active_lights
+    alias: 'Dining room: Motion active lights'
+    use_blueprint:
+      path: motion_detected_lights.yaml
+      input:
+        trigger_sensors:
+          - binary_sensor.dining_room_motion_sensor_motion_detection
+        synced_lights:
+          - light.dining_room_chandelier_light
+        #illuminance_sensors:
+        #  - sensor.inner_living_room_motion_sensor_illuminance
+        #illuminance_threshold: 10
+        delay: 1
+        hold_before_dim: false
+        hold_conditions:
+          - condition: state
+            entity_id: input_boolean.housekeeping_mode
+            state: 'on'
+          - condition: state
+            entity_id: binary_sensor.living_room_motion_sensor_motion_detection
+            state: 'on'
+"""
+
+LIVING_ROOM = REQUIRE + """\
+automation:
+  - id: 'living_room_motion_active_lights'
     alias: 'Living room: Motion active lights'
     use_blueprint:
       path: motion_detected_lights.yaml
@@ -2231,17 +2295,19 @@ automation living room:
         synced_lights:
           - light.living_room_chandelier_light
           - light.living_room_piano_light
+        #illuminance_sensors:
+        #  - sensor.living_room_motion_sensor_illuminance
+        #illuminance_threshold: 10
         after_wait_actions:
           - wait_template: "{{ is_state('input_boolean.housekeeping_mode', 'off') }}"
         wait_actions_before_dim:
           # Our living rooms are «open» between. Wait until motion in both are off to turn off the lights
           - wait_template: "{{ is_state_attr('automation.inner_living_room_motion_active_lights', 'current', 0) }}"
-        delay: 15
-"""
+        delay: 15"""
 
-LIVING_MIGRATED = """\
-automation living room:
-  - id: living_room_motion_active_lights
+LIVING_ROOM_MIGRATED = REQUIRE + """\
+automation:
+  - id: 'living_room_motion_active_lights'
     alias: 'Living room: Motion active lights'
     use_blueprint:
       path: motion_detected_lights.yaml
@@ -2250,7 +2316,9 @@ automation living room:
           - binary_sensor.living_room_motion_sensor_motion_detection
         synced_lights:
           - light.living_room_chandelier_light
-          - light.living_room_piano_light
+        #illuminance_sensors:
+        #  - sensor.living_room_motion_sensor_illuminance
+        #illuminance_threshold: 10
         delay: 15
         hold_before_dim: true
         hold_conditions:
@@ -2258,20 +2326,37 @@ automation living room:
             entity_id: input_boolean.housekeeping_mode
             state: 'on'
           - condition: state
-            entity_id: binary_sensor.inner_living_room_motion_sensor_motion_detection
+            entity_id: binary_sensor.dining_room_motion_sensor_motion_detection
             state: 'on'
 """
 
-BATHROOM = """\
-automation bathroom:
-  - id: bathroom_fan
-    alias: Bathroom fan
-    trigger:
-      - platform: state
-        entity_id: sensor.master_bathroom_humidity_change
-    action: []
+BATHROOM_SWITCH = """\
+switch:
+  - platform: template
+    switches:
+      master_bathroom_light_automation:
+        friendly_name: "Master bathroom: Light automation"
+        value_template: "{{ is_state('automation.master_bathroom_motion_active_lights', 'on') }}"
+        turn_on:
+          service: automation.turn_on
+          target:
+            entity_id: automation.master_bathroom_motion_active_lights
+        turn_off:
+          service: automation.turn_off
+          target:
+            entity_id: automation.master_bathroom_motion_active_lights
+        icon_template: >-
+          {% if is_state('automation.master_bathroom_motion_active_lights', 'on') %}
+            mdi:motion-sensor
+          {% else %}
+            mdi:motion-sensor-off
+          {% endif %}
 
-  - id: master_bathroom_motion_active_lights
+"""
+
+BATHROOM = BATHROOM_SWITCH + REQUIRE + """\
+automation:
+  - id: 'master_bathroom_motion_active_lights'
     alias: "Master bathroom: Motion active lights"
     use_blueprint:
       path: motion_detected_lights.yaml
@@ -2282,42 +2367,61 @@ automation bathroom:
           - light.master_bathroom_ceiling_light
         after_wait_actions:
           - wait_template: "{{ is_state('input_boolean.housekeeping_mode', 'off') }}"
+          - if: "{{ not states('sensor.master_bathroom_humidity_change') in ['unavailable', 'unknown'] }}"
+            then:
+              wait_template: "{{ states('sensor.master_bathroom_humidity_change')|int < 0 }}"
           - choose:
             - conditions: >
                 {{ states('media_player.master_bathroom_speaker') in ['playing', 'paused', 'idle'] }}
               sequence:
+                # Wait for media_player to stop before cutting lights
                 - wait_template: >-
                     {{ is_state('media_player.master_bathroom_speaker', 'playing') }}
                   timeout: 30
-        delay: 5
+                - choose:
+                  - conditions: >-
+                      {{ wait.completed }}
+                    sequence:
+                      - wait_for_trigger:
+                        - platform: state
+                          entity_id: media_player.master_bathroom_speaker
+                          to: "off"
+                          for: 30
+                        - platform: state
+                          entity_id: media_player.master_bathroom_speaker
+                          to: "unavailable"
+                          for: 30
+                        - platform: state
+                          entity_id: media_player.master_bathroom_speaker
+                          to: "paused"
+                          for: 60
+                        - platform: state
+                          entity_id: media_player.master_bathroom_speaker
+                          to: "idle"
+                          for: 60"""
 
-  - id: after
-    alias: After
-    secret_thing: !secret something
-    action: []
-"""
 
-
-def test_a_single_action_wait_is_replaced_and_comments_stay() -> None:
+def test_the_waits_are_replaced_and_comments_stay() -> None:
     assert migration.migrate(HALLWAY, ROOMS["hallway"]) == HALLWAY_MIGRATED
 
 
-def test_both_waits_are_removed_with_the_comments_inside_them() -> None:
-    assert migration.migrate(LIVING, ROOMS["living_room"]) == LIVING_MIGRATED
+def test_the_inner_living_room_becomes_the_dining_room() -> None:
+    assert migration.migrate(INNER_LIVING_ROOM, ROOMS["dining_room"]) == DINING_ROOM_MIGRATED
 
 
-def test_other_automations_and_the_lines_after_the_inputs_are_untouched() -> None:
+def test_lights_that_no_longer_exist_are_dropped_and_both_waits_go() -> None:
+    assert migration.migrate(LIVING_ROOM, ROOMS["living_room"]) == LIVING_ROOM_MIGRATED
+
+
+def test_the_bathroom_keeps_its_switch_and_gets_todays_light_and_holds() -> None:
     result = migration.migrate(BATHROOM, ROOMS["master_bathroom"])
-    before, after = BATHROOM.split("        after_wait_actions:\n")[0], BATHROOM.split("        delay: 5\n")[1]
-    assert result.startswith(before)
-    assert result.endswith("        delay: 5\n" + "".join(migration.render_holds(ROOMS["master_bathroom"], 8)) + after)
-
-
-def test_the_bathroom_template_reads_back_unchanged() -> None:
-    result = migration.migrate(BATHROOM, ROOMS["master_bathroom"])
-    inputs = migration._find_inputs(yaml.load(result, Loader=migration._AnyTagLoader))[0]
-    assert inputs["hold_conditions"][1]["value_template"] == (
-        "{{ states('sensor.master_bathroom_humidity_change') | float(0) > 0 }}"
+    assert result.startswith(BATHROOM_SWITCH + REQUIRE)
+    assert "after_wait_actions" not in result and "humidity_change" not in result
+    assert "          - light.master_bathroom_ceiling_lights\n" in result
+    assert result.endswith("".join(migration.render_holds(ROOMS["master_bathroom"], 8)))
+    automation = migration._find_automations(yaml.load(result, Loader=migration._AnyTagLoader))[0]
+    assert automation["use_blueprint"]["input"]["hold_conditions"][1]["value_template"] == (
+        "{{ states('sensor.master_bathroom_motion_sensor_humidity') | float(0) > 60 }}"
     )
 
 
@@ -2349,7 +2453,7 @@ def test_the_command_reports_a_missing_file(tmp_path: pathlib.Path, capsys) -> N
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `uv run pytest tests/motion_lights/test_10_migration.py -q`
-Expected: ERROR at import (`scripts/migrate_motion_rooms.py` does not exist).
+Expected: ERROR at collection (`scripts/migrate_motion_rooms.py` does not exist, so the module import fails).
 
 - [ ] **Step 3: Write the script**
 
@@ -2359,10 +2463,13 @@ Expected: ERROR at import (`scripts/migrate_motion_rooms.py` does not exist).
 #!/usr/bin/env python3
 """Rewrite the motion-lights automations in the home instance's room files (spec §8 step 3).
 
-For every room in tests/motion_lights/rooms.yaml: in the automation whose `use_blueprint.path` is
-motion_detected_lights.yaml, remove the `after_wait_actions` and `wait_actions_before_dim` inputs (with
-everything nested under them) and append `hold_before_dim` and `hold_conditions`. Every other line,
-comments included, is kept.
+For every room in tests/motion_lights/rooms.yaml, in the automation whose `use_blueprint.path` is
+motion_detected_lights.yaml:
+- `id` and `alias` are set to the room's values when they differ (a rename, D25);
+- `trigger_sensors` and `synced_lights` are replaced in place by the room's values (today's entity ids);
+- `after_wait_actions` and `wait_actions_before_dim` are removed with everything nested under them;
+- `hold_before_dim` and `hold_conditions` are appended.
+Every other line, comments included, is kept.
 
     uv run python scripts/migrate_motion_rooms.py SRC DST [--rooms FILE] [--only KEY ...]
 
@@ -2382,7 +2489,9 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 ROOMS = REPO / "tests" / "motion_lights" / "rooms.yaml"
 BLUEPRINT_FILE = "motion_detected_lights.yaml"
 REMOVED = ("after_wait_actions", "wait_actions_before_dim")
+REPLACED = ("trigger_sensors", "synced_lights")
 ADDED = ("hold_before_dim", "hold_conditions")
+RENAMED = ("id", "alias")
 
 
 class _IndentedDumper(yaml.SafeDumper):
@@ -2411,28 +2520,52 @@ def _is_content(line: str) -> bool:
     return bool(stripped) and not stripped.startswith("#")
 
 
-def render_holds(room: dict, indent: int) -> list[str]:
-    data = {key: room[key] for key in ADDED}
+def _key(line: str) -> str:
+    return line.strip().removeprefix("- ").split(":", 1)[0]
+
+
+def _render(data: dict, indent: int) -> list[str]:
     text = yaml.dump(data, Dumper=_IndentedDumper, sort_keys=False, default_flow_style=False, width=1000)
     return [" " * indent + line + "\n" for line in text.splitlines()]
 
 
-def _find_inputs(node: object) -> list[dict]:
+def render_holds(room: dict, indent: int) -> list[str]:
+    return _render({key: room[key] for key in ADDED}, indent)
+
+
+def _find_automations(node: object) -> list[dict]:
     found: list[dict] = []
     if isinstance(node, dict):
         blueprint = node.get("use_blueprint")
         if isinstance(blueprint, dict) and blueprint.get("path") == BLUEPRINT_FILE:
-            found.append(blueprint.get("input") or {})
+            found.append(node)
         for value in node.values():
-            found += _find_inputs(value)
+            found += _find_automations(value)
     elif isinstance(node, list):
         for value in node:
-            found += _find_inputs(value)
+            found += _find_automations(value)
     return found
+
+
+def _rename(lines: list[str], path_index: int, room: dict) -> None:
+    """Set `id`/`alias` of the list item that holds the blueprint path, where they differ."""
+    item = max((i for i in range(path_index) if lines[i].lstrip().startswith("- ")), default=None)
+    if item is None:
+        raise ValueError("the automation is not a list item")
+    for i in range(item, path_index):
+        key = _key(lines[i])
+        if key not in RENAMED or key not in room:
+            continue
+        current = yaml.safe_load(lines[i].strip().removeprefix("- "))[key]
+        if current != room[key]:
+            prefix = lines[i][: lines[i].index(key)]
+            lines[i] = prefix + _render({key: room[key]}, 0)[0]
 
 
 def migrate(text: str, room: dict) -> str:
     lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"  # the room files may end without a newline
     paths = [i for i, line in enumerate(lines) if line.strip() == f"path: {BLUEPRINT_FILE}"]
     if len(paths) != 1:
         raise ValueError(f"expected one automation using {BLUEPRINT_FILE}, found {len(paths)}")
@@ -2445,7 +2578,7 @@ def migrate(text: str, room: dict) -> str:
         end += 1
     block = lines[start + 1:end]
     key_indent = min(_indent(line) for line in block if _is_content(line))
-    keys = [line.strip().split(":", 1)[0] for line in block if _is_content(line) and _indent(line) == key_indent]
+    keys = [_key(line) for line in block if _is_content(line) and _indent(line) == key_indent]
     if any(key in ADDED for key in keys):
         raise ValueError("already migrated: hold inputs present")
 
@@ -2453,16 +2586,32 @@ def migrate(text: str, room: dict) -> str:
     skipping = False
     for line in block:
         if _is_content(line) and _indent(line) == key_indent:
-            skipping = line.strip().split(":", 1)[0] in REMOVED
+            key = _key(line)
+            skipping = key in REMOVED or key in REPLACED
+            if key in REPLACED:
+                kept += _render({key: room[key]}, key_indent)
+        elif line.strip().startswith("#") and _indent(line) <= key_indent:
+            skipping = False  # a comment at the keys' own indent belongs to the next input, not the skipped one
         if not skipping:
             kept.append(line)
     tail: list[str] = []
     while kept and not (_is_content(kept[-1]) or (kept[-1].strip() and _indent(kept[-1]) > base)):
         tail.insert(0, kept.pop())
-    result = "".join(lines[:start + 1] + kept + render_holds(room, key_indent) + tail + lines[end:])
+    head = lines[:start + 1]
+    _rename(head, paths[0], room)
+    result = "".join(head + kept + render_holds(room, key_indent) + tail + lines[end:])
 
-    inputs = _find_inputs(yaml.load(result, Loader=_AnyTagLoader))
-    if len(inputs) != 1 or any(key in inputs[0] for key in REMOVED) or any(inputs[0].get(k) != room[k] for k in ADDED):
+    try:
+        automations = _find_automations(yaml.load(result, Loader=_AnyTagLoader))
+    except yaml.YAMLError as err:
+        raise ValueError(f"the migrated file is not valid YAML: {err}") from err
+    inputs = (automations[0]["use_blueprint"].get("input") or {}) if len(automations) == 1 else {}
+    if (
+        len(automations) != 1
+        or any(key in inputs for key in REMOVED)
+        or any(inputs.get(key) != room[key] for key in ADDED + REPLACED)
+        or any(automations[0].get(key) != room[key] for key in RENAMED if key in room)
+    ):
         raise ValueError("the migrated file does not read back as intended")
     return result
 
@@ -2490,8 +2639,9 @@ def main(argv: list[str] | None = None) -> int:
         target = args.dst / room["file"]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(after)
+        shown = before if before.endswith("\n") else before + "\n"  # keep the diff readable
         sys.stdout.writelines(difflib.unified_diff(
-            before.splitlines(keepends=True), after.splitlines(keepends=True), f"a/{room['file']}", f"b/{room['file']}"
+            shown.splitlines(keepends=True), after.splitlines(keepends=True), f"a/{room['file']}", f"b/{room['file']}"
         ))
     return 1 if failed else 0
 
@@ -2793,7 +2943,7 @@ uv run python scripts/migrate_motion_rooms.py "$D/live" "$D/new"
 mkdir -p "$D/new/blueprints/automation" && cp automation/motion_detected_lights.yaml "$D/new/blueprints/automation/"
 ```
 
-Expected: exit 0 and seven diffs. Read each one: only `after_wait_actions`/`wait_actions_before_dim` are gone and `hold_before_dim`/`hold_conditions` are added. For the Master bathroom, compare the removed speaker wait with the `playing` hold (V4). Show the diffs to the user.
+Expected: exit 0 and seven diffs, the same as the planning dry run: in every file `after_wait_actions`/`wait_actions_before_dim` gone and `hold_before_dim`/`hold_conditions` added; the Inner living room file renamed to `dining_room_motion_active_lights` / "Dining room: Motion active lights" with the dining-room sensor and chandelier; the Living room without the piano light and holding on the dining-room sensor; the Kitchen with `…_counter_lights`/`…_stairway_lights`; the bathroom with `…_ceiling_lights` and the three holds. Nothing else changes; every comment stays. Show the diffs to the user. If the live blueprint or any room file differs from the fetched 2026-09-26 copies, stop and ask.
 
 - [ ] **Step 4: Ask for sudo**
 

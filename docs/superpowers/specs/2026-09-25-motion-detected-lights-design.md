@@ -37,6 +37,19 @@ Live room configurations (inputs as written today):
 Entity ids above omit their domain (`binary_sensor.`, `light.`); housekeeping is `input_boolean.housekeeping_mode`.
 Every config passes `synced_lights` as a YAML list; illuminance inputs are commented out everywhere.
 
+Entity registry and recorder, read 2026-09-26 (planning, read-only): the 2024 files name entities that no longer
+exist. `light.inner_living_room_chandelier_light`, `light.living_room_piano_light` and
+`binary_sensor.inner_living_room_motion_sensor_motion_detection` have no registry entry and no recorded state;
+`light.master_bathroom_ceiling_light`, `light.kitchen_counter_light` and `light.kitchen_stairway_light` are now
+`light.master_bathroom_ceiling_lights`, `light.kitchen_counter_lights` and `light.kitchen_stairway_lights`;
+`sensor.master_bathroom_humidity_change` is gone (last state `unavailable`, 2026-09-24). There is no "Inner living
+room" area any more; the Dining room has `light.dining_room_chandelier_light` and
+`binary_sensor.dining_room_motion_sensor_motion_detection`, and Joachim confirmed it is the old inner living room.
+Every synced light that exists reports `supported_color_modes: ['brightness']` (V5: all dimmable). The bathroom's
+raw humidity, `sensor.master_bathroom_motion_sensor_humidity`, read 40–54 % (median 47) over the ten days to
+2026-09-25; Joachim: nobody has showered there for months, so no shower peak is on record. The room files end
+without a final newline.
+
 ## 3. Audit of the baseline (`ac099e5`)
 
 | # | Finding | Effect |
@@ -222,13 +235,15 @@ Deploy after the branch is merged, over `home-assistant.kgv14.dev`, in `/var/sna
    | Automation | `hold_conditions` | `hold_before_dim` | other inputs |
    |---|---|---|---|
    | Hallway, Laundry room | housekeeping `on` | true | unchanged |
-   | Kitchen | housekeeping `on` | false | unchanged |
-   | Inner living room | housekeeping `on`; `binary_sensor.living_room_motion_sensor_motion_detection` `on` | false | unchanged |
+   | Kitchen | housekeeping `on` | false | lights renamed to `…_counter_lights`, `…_stairway_lights` |
+   | Dining room (was Inner living room, D25) | housekeeping `on`; `binary_sensor.living_room_motion_sensor_motion_detection` `on` | false | id `dining_room_motion_active_lights`, the dining-room chandelier and motion sensor |
    | Entrance - Hall | housekeeping `on` | false | unchanged |
-   | Living room | housekeeping `on`; `binary_sensor.inner_living_room_motion_sensor_motion_detection` `on` | true | unchanged |
-   | Master bathroom | housekeeping `on`; `sensor.master_bathroom_humidity_change` > 0; `media_player.master_bathroom_speaker` `playing` | true | as read in step 1 |
+   | Living room | housekeeping `on`; `binary_sensor.dining_room_motion_sensor_motion_detection` `on` | true | the piano light (gone) dropped |
+   | Master bathroom | housekeeping `on`; `sensor.master_bathroom_motion_sensor_humidity` > 60 (V6); `media_player.master_bathroom_speaker` `playing` | true | light renamed to `…_ceiling_lights`; `delay` 5 unchanged |
 
-   `after_wait_actions` and `wait_actions_before_dim` are removed from every file. The automations stay `off`.
+   `after_wait_actions` and `wait_actions_before_dim` are removed from every file; every other line, comments
+   included, stays. The automations stay `off`. The source of truth is `tests/motion_lights/rooms.yaml`, applied by
+   `scripts/migrate_motion_rooms.py`, which was dry-run on the live files (fetched read-only) during planning.
 4. Check the config (the snap's `check_config` or the REST API; settled at deploy) before reloading. On any failure:
    restore the backups, reload, stop and report.
 5. Reload automations.
@@ -263,7 +278,8 @@ Deploy after the branch is merged, over `home-assistant.kgv14.dev`, in `/var/sna
 | D16 | No `system_log.write` | Traces record every step; the baseline logged a warning per step (F12) |
 | D17 | Light calls use `continue_on_error: true` | One failing light must not abort the run and leave the others on, which is the stall class again |
 | D18 | The seven configs are migrated at deploy, in the same reload as the blueprint; input names stay where the meaning is unchanged | All seven are the owner's YAML packages; one atomic swap; they are all off, so nothing changes in the house until a room is switched on |
-| D19 | Inner living room and Entrance hold dimmed; the living rooms hold on each other's motion; the bathroom holds while `humidity_change` > 0, housekeeping is on, or the speaker plays | User choices 2026-09-25. "Rising" means the shower is running; "not falling" would hold for `max_hold` on every visit |
+| D19 | Inner living room and Entrance hold dimmed; the living rooms hold on each other's motion; the bathroom holds while housekeeping is on, the speaker plays, or (amended by D25) the raw humidity is above 60 % | User choices 2026-09-25. The original "humidity_change > 0" (rising = the shower is running) cannot be used: that sensor no longer exists (§2) |
+| D25 | At deploy the room files get today's entity ids: the Inner living room automation becomes "Dining room: Motion active lights" (id `dining_room_motion_active_lights`, the dining-room chandelier and motion sensor; its file keeps its path), the living room loses the piano light, the kitchen and bathroom lights get their `…_lights` names, and the bathroom holds on `sensor.master_bathroom_motion_sensor_humidity` > 60 % | Six of the 2024 entity ids no longer exist (§2), so the migrated automations would never work as written. Joachim chose the rename (2026-09-26) and a raw-humidity threshold ("nobody has been showering there for months"). 60 % sits above every reading of the last ten days (max 54); it is a guess until a shower is measured (V6) |
 | D20 | Tests in `tests/motion_lights/` with their own conftest and a separate mutation script; shared HA pin, plus one run on 2026.9.3 before deploy | Stays out of the cabin's files; the home instance runs a newer HA than the pin |
 | D21 | Deploy needs `sudo`, asked before first use; backups, config check, restore and stop on failure | Root-owned config; user rule: never half-complete a deploy |
 | D22 | Current HA syntax throughout | F12; supported by the test HA and the instance |
@@ -280,7 +296,8 @@ V1–V3 were answered by a throwaway spike against HA 2026.8.3 on 2026-09-25 (al
 | V2 | Does `condition: or` accept an empty `conditions` list and evaluate false? **Yes** | test | guard the hold with `hold_conditions \| count > 0` |
 | V3 | Does a reloaded automation receive `automation_reloaded`? **Yes**, changed and unchanged configs alike | test | drop the `reloaded` trigger; document that a reload mid-run leaves lights on until the next motion |
 | V4 | Does the bathroom speaker report `playing` while playing? | device, acceptance | map the hold to the states it reports |
-| V5 | Do all synced lights report `brightness` when on? | device, at deploy | on/off-only lights are skipped by the dim (D12); report which |
+| V5 | Do all synced lights report `brightness` when on? **Yes**: every existing synced light has `supported_color_modes: ['brightness']` (registry, 2026-09-26) | done | — |
+| V6 | Does a shower push `sensor.master_bathroom_motion_sensor_humidity` above 60 %, and does it fall back below within a reasonable time? | device, first shower after deploy | adjust the threshold in the bathroom's `hold_conditions`; `max_hold` caps a threshold that is too low |
 
 ## 11. Limitations (not in this design)
 
