@@ -37,9 +37,11 @@ four depths of polar night. The level is for **new automations**; nothing reads 
 | Start trigger | Trigger coordinators attach on `EVENT_HOMEASSISTANT_START` (`components/template/coordinator.py:81-84`); `homeassistant: start` fires on the later `EVENT_HOMEASSISTANT_STARTED` when armed before it (`components/homeassistant/triggers/homeassistant.py:66-69`) |
 | No enum for template sensors | `components/template/sensor.py:67`: `device_class` is accepted, there is no `options` |
 | `sun.sun` elevation | `components/sun/entity.py:290-292`: `round(astral.sun.elevation(observer, now), 2)`; astral applies refraction by default (`astral/sun.py:676-680`) |
-| `sun.sun` state | `components/sun/entity.py:165`: `above_horizon` iff elevation > 0 (refracted centre) |
+| `sun.sun` state | `components/sun/entity.py:165` with `components/sun/const.py:13`: `above_horizon` iff the **refracted** elevation > `ELEVATION_HORIZON` = **−0.833°** (the sunrise depression applied to an already refracted value). *Corrected 2026-09-25: an earlier draft said > 0°* |
 | `sun.sun` `rising` | `components/sun/entity.py:266`: `next_noon < next_midnight`, so it flips at solar noon and solar midnight whether or not the sun crosses the horizon |
-| `sun.sun` events | `next_rising`/`next_setting` use astral's sunrise/sunset: top edge at the horizon, geometric −0.833° |
+| `sun.sun` events and sun triggers | `next_rising`/`next_setting`, the `sun` trigger and `condition: sun` use astral 2.2's `sunrise`/`sunset` (`time_of_transit`, `astral/sun.py:307-360`). It tests twice: first with declination at 00:00 UTC and zenith `90.267 − refraction` = 89.744° (raises "no sunrise" unless the geometric peak is above **+0.256°**), then at the refined time with `+ refraction` (90.789°, where the returned times lie: geometric ≈ −0.79°). So HA's **polar night is about 5 days longer at each end** than the almanac (§2.4); its midnight-sun days equal the almanac's. Characterised by a test (§7) |
+| Configured height | `helpers/sun.py:44` passes `hass.config.elevation` to astral, but it is an `int` (`core_config.py:547`) and astral only lowers the horizon for a `float` (`astral/sun.py:332`), so HA's sun events ignore it (Hytta: 12 m) |
+| `sun.sun` polls | `Sun` is an `Entity` without `_attr_should_poll = False`, added through an `EntityComponent` (`components/sun/__init__.py:59-61`); its poll timer outlives an entry unload, which matters only to the test harness (§7) |
 | Phase bounds | `components/sun/entity.py:252-264`: HA's own phase code uses `>=` on each lower bound (civil −6, nautical −12) |
 | Location | `helpers/sun.py:32-33`: `sun.sun` uses `hass.config.latitude/longitude`; `components/zone/__init__.py:393-402` builds `zone.home` from the same values and `:381-385` updates it on a core-config change |
 | Built-in elevation sensor | `components/sun/sensor.py:80-84`: `solar_elevation` sensor exists, disabled by default |
@@ -67,7 +69,7 @@ four depths of polar night. The level is for **new automations**; nothing reads 
 | Entity ids | `sensor.period_of_day` and `sensor.daylight_level` are free |
 | Sun | `sun` config entry loaded; `sensor.sun_solar_elevation` exists with `disabled_by: integration` |
 | Location | latitude ≈ 70°N (rounded, D20), time zone Europe/Oslo |
-| Level at Hytta (astral oracle, §4 rules) | 2026-09-25 `astronomical_dusk`; next changes **2026-11-26 → `polar_night`**, 2027-01-17 → `astronomical_dusk`, 2027-03-27 → `nautical_dusk`, 2027-04-12 → `civil_dusk` |
+| Level at Hytta | 2026-09-25 `astronomical_dusk`. Next changes computed under the **first draft's centre rule**: 2026-11-26 → `polar_night`, 2027-01-17 back. Under the almanac rule (D7) polar night starts a day or two later and ends a day or two earlier (Tromsø: 28 Nov – 14 Jan); the exact dates are recomputed on the device before deploying (§10) |
 
 ### 2.4 Probe results (throwaway, 2026-09-24/25)
 
@@ -80,13 +82,17 @@ four depths of polar night. The level is for **new automations**; nothing reads 
   decimals: max difference 0.01° and **0 class mismatches** on every day of 2026, 2027 and 2028 at Oslo, Bodø,
   Tromsø, Nordkapp, Longyearbyen, Ny-Ålesund, 84.6°N, 88°N and McMurdo (77.85°S). This probe was Python; the Jinja
   port is proven by test D1.
-- **Horizon rule** (polar night 2025/26, midnight sun 2026):
+- **Horizon rules** (polar night 2026/27, midnight sun 2026; astral runs, corrected 2026-09-25):
 
-  | | Polar night, centre > 0° | Polar night, top edge | Midnight sun, centre | Midnight sun, top edge |
+  | | Tromsø 69.65° polar night | Bodø 67.28° polar night | Nordkapp 71.17° polar night | Tromsø midnight sun |
   |---|---|---|---|---|
-  | Bodø 67.28° | 15–27 Dec (13 d) | none | 2 Jun – 10 Jul | 1 Jun – 12 Jul |
-  | Tromsø 69.65° | 26 Nov – 15 Jan (51 d) | 27 Nov – 14 Jan (49 d) | 20 May – 24 Jul | 19 May – 25 Jul |
-  | Nordkapp 71.17° | 19 Nov – 22 Jan | 20 Nov – 21 Jan | 13 May – 31 Jul | 12 May – 1 Aug |
+  | **Almanac** (geometric peak > −0.833°, the spec's rule, D7) | 28 Nov – 14 Jan (48 d) | none | 20 Nov – 22 Jan (64 d) | 18 May – 24 Jul |
+  | HA 2026.8.3 as implemented (astral 2.2 raises "no sunrise") | 23 Nov – 20 Jan (59 d) | 7 Dec – 6 Jan (31 d) | 16 Nov – 26 Jan (72 d) | 18 May – 24 Jul |
+  | `sun.sun` state (refracted > −0.833°) | 29 Nov – 12 Jan (45 d) | none | 22 Nov – 20 Jan (60 d) | 16 May – 26 Jul |
+  | Refracted centre > 0° (the first draft's rule) | 26 Nov – 16 Jan (52 d) | 16–27 Dec (12 d) | — | 20 May – 23 Jul |
+
+  Published: Tromsø 27/28 Nov – 14/15 Jan; Bodø has no polar night. Geometric −0.833° is refracted −0.436° by
+  astral's refraction formula.
 
 - **Night-side classes south of the Arctic Circle** (2026, single midnight per date, illustrative; exact dates come
   from the D1 oracle): Oslo has no astronomical night 22 Apr – 21 Aug and no nautical dusk 12 May – 31 Jul; Trondheim
@@ -100,19 +106,24 @@ deployment to Hytta and the acceptance run.
 Not in scope:
 - `time_date`: not a template; its YAML still loads, so it stays in the user's configuration.
 - `elevation_on_earth`: replaced by enabling the sun integration's `solar_elevation` sensor (§8, D15).
-- Blueprint inputs (location override, custom thresholds), the almanac top-edge horizon, terrain horizons, and
-  migrating existing automations (there are none).
+- Blueprint inputs (location override, custom thresholds), terrain horizons, reproducing HA's own sunrise check
+  (D23), and migrating existing automations (there are none).
 
 ## 4. Behaviour
 
 ### 4.1 Shared bands
 
-Every classification in both blueprints uses one band function on an elevation **rounded to 2 decimals**:
+**Whether the sun is up** follows the almanac (D7): its top edge above the horizon, i.e. a **geometric** centre
+elevation above −0.833°. `daylight_level` decides sunrise and sunset on its geometric values. `period_of_day` only
+has `sun.sun`'s refracted elevation, so it uses the refracted equivalent, −0.436°, as `e > −0.44` on the 2-decimal
+value.
 
-| Band | Elevation *e* |
+**The depth bands** are on the refracted elevation *e* **rounded to 2 decimals** (like `sun.sun`):
+
+| Band | Refracted elevation *e* |
 |---|---|
-| `day` | *e* > 0 |
-| `civil` | −6 ≤ *e* ≤ 0 |
+| `day` (period_of_day only) | *e* > −0.44 |
+| `civil` | −6 ≤ *e* (and not `day`) |
 | `nautical` | −12 ≤ *e* < −6 |
 | `astronomical` | −18 ≤ *e* < −12 |
 | `night` | *e* < −18 |
@@ -124,27 +135,29 @@ below.
 ### 4.2 `daylight_level`
 
 For the local calendar date *D* (HA's time zone):
-- **peak** = apparent elevation at the solar noon of *D*.
-- **low** = the lower of the apparent elevations at the two solar midnights around that noon (the one that starts
-  *D*'s solar day and the one that ends it).
+- **peak** = elevation at the solar noon of *D*.
+- **low** = the lower of the elevations at the two solar midnights around that noon (the one that starts *D*'s solar
+  day and the one that ends it).
+- **rises** = geometric peak > −0.833°; **sets** = geometric low ≤ −0.833° (almanac, D7).
 
-Both are rounded to 2 decimals. The state is decided by the peak when the sun does not rise, otherwise by the low:
+The reported `peak_elevation`/`low_elevation` are refracted and rounded to 2 decimals like `sun.sun`; the depth bands
+use those rounded values. The state is decided by the peak when the sun does not rise, otherwise by the low:
 
 | `level` | State | Rule |
 |---|---|---|
-| −4 | `midnight_sun` | band(peak) = `day` and band(low) = `day` |
-| −3 | `no_dusk` | band(peak) = `day`, band(low) = `civil` |
-| −2 | `civil_dusk` | band(peak) = `day`, band(low) = `nautical` |
-| −1 | `nautical_dusk` | band(peak) = `day`, band(low) = `astronomical` |
-| 0 | `astronomical_dusk` | band(peak) = `day`, band(low) = `night` |
-| 1 | `polar_night` | band(peak) = `civil` |
-| 2 | `civil_polar_night` | band(peak) = `nautical` |
-| 3 | `nautical_polar_night` | band(peak) = `astronomical` |
-| 4 | `astronomical_polar_night` | band(peak) = `night` |
+| −4 | `midnight_sun` | rises and does not set |
+| −3 | `no_dusk` | rises, sets, band(low) = `civil` |
+| −2 | `civil_dusk` | rises, sets, band(low) = `nautical` |
+| −1 | `nautical_dusk` | rises, sets, band(low) = `astronomical` |
+| 0 | `astronomical_dusk` | rises, sets, band(low) = `night` |
+| 1 | `polar_night` | does not rise, band(peak) = `civil` |
+| 2 | `civil_polar_night` | does not rise, band(peak) = `nautical` |
+| 3 | `nautical_polar_night` | does not rise, band(peak) = `astronomical` |
+| 4 | `astronomical_polar_night` | does not rise, band(peak) = `night` |
 
-Attributes: `level` (integer above), `peak_elevation`, `low_elevation` (the rounded values), `polar_night` (`none`
-when band(peak) = `day`, otherwise the state name of levels 1–4), `dusk_dawn` (deepest dusk of band(low); filled in on
-polar-night days as well).
+Attributes: `level` (integer above), `peak_elevation`, `low_elevation` (the rounded refracted values), `polar_night`
+(`none` when the sun rises, otherwise the state name of levels 1–4), `dusk_dawn` (deepest dusk of band(low); filled
+in on polar-night days as well).
 
 Icon: `midnight_sun` → `mdi:weather-sunny`; `no_dusk`, `civil_dusk`, `nautical_dusk` → `mdi:weather-sunset`;
 `astronomical_dusk` → `mdi:theme-light-dark`; levels 1–4 → `mdi:weather-night`.
@@ -167,8 +180,9 @@ Attribute `dusk_dawn` = deepest dusk of band(elevation), instantaneous. Unavaila
 number and `rising` is a boolean.
 
 On a polar-night day `rising` still flips at solar noon, so the period goes `dawn` → `sunrise` → `sunset` → `dusk`
-without `day`: that is the sky's real sequence, and under the centre rule (D7) it happens exactly on the days the
-level is ≥ 1.
+without `day`: that is the sky's real sequence. With both blueprints on the almanac horizon (D7) this happens on the
+days the level is ≥ 1; the only disagreement is a peak within about 0.001° of the edge, where the refracted −0.44 on
+2 decimals and the geometric −0.833 can fall on different sides.
 
 ### 4.4 Updates and restarts
 
@@ -210,7 +224,9 @@ template:
 ```
 
 README: one section per blueprint with the import button, the instance snippet and the state table; a note that
-`elevation_on_earth` is the sun integration's `solar_elevation` sensor.
+`elevation_on_earth` is the sun integration's `solar_elevation` sensor; a note that the level follows the almanac, so
+HA's own sunrise trigger does not fire on about five days at each end of the polar night that the level calls lit
+(D23).
 
 ## 6. Implementation notes
 
@@ -231,7 +247,8 @@ For a UTC instant with Unix timestamp *ts*: *jc* = (*ts*/86400 + 2440587.5 − 2
 Transits for date *D* and longitude *lon* (east positive): *t0* = *D* at 12:00 UTC (noon) or 00:00 UTC of *D* and of
 *D*+1 (the two midnights), minus 4·*lon* minutes; then *t* = *t0* − *EoT*(*t0*) minutes.
 
-Geometric elevations: peak = 90 − |lat − *δ*(noon)|; each midnight = |lat + *δ*(midnight)| − 90.
+Geometric elevations: peak = 90 − |lat − *δ*(noon)|; each midnight = |lat + *δ*(midnight)| − 90. **rises** = geometric
+peak > −0.833; **sets** = the lower geometric midnight ≤ −0.833 (unrounded, D7).
 
 Refraction (astral `refraction_at_zenith`, geometric elevation *h*, result in degrees): 0 if *h* ≥ 85; for *h* > 5:
 (58.1/tan *h* − 0.07/tan³ *h* + 0.000086/tan⁵ *h*)/3600; for *h* > −0.575:
@@ -241,7 +258,7 @@ Refraction (astral `refraction_at_zenith`, geometric elevation *h*, result in de
 ### 6.2 `daylight_level` structure
 
 A trigger-based template blueprint. The shape below fixes the triggers and where the arithmetic lives; the Jinja
-itself is written in the plan:
+itself is in the plan (prototyped against HA 2026.8.3 while the plan was written):
 
 ```yaml
 triggers:
@@ -279,36 +296,46 @@ guards all of them.
 - Blueprints in `template/`; README sections as in §5.
 - `tests/conftest.py`: `hass_config_dir` additionally copies `template/*.yaml` to `blueprints/template/jmgiaever/`.
   Nothing else in the cabin fixtures changes.
+- `tests/template_helpers.py`: location, set-up, `recalc` (fires `event_template_reloaded`) and `unload_templates`
+  (a `template.reload` with `template: []`, so the midnight trigger's timer does not outlive a test; the harness fails
+  on lingering timers).
 - `tests/solar_oracle.py`: expected peak, low and class from **astral itself** (`noon(o, D)`; the lower of
-  `midnight(o, D)` and `midnight(o, D+1)`; §4.1 bands on values rounded to 2 decimals), independent of the Jinja port.
+  `midnight(o, D)` and `midnight(o, D+1)`; rise/set on astral's geometric elevation against −0.833; §4.1 depth bands
+  on refracted values rounded to 2 decimals), independent of the Jinja port.
 - `tests/test_20_daylight_level.py`, through the real entity:
+  - The oracle reproduces §4.5.
   - **D1 sweep:** every day of 2026 at the nine probe places: `peak_elevation`/`low_elevation` within 0.01° of the
-    oracle, state equal to the oracle's class, `level`/`polar_night`/`dusk_dawn` consistent with the state. Budget
-    60 s; if it is slower, the plan reduces it to every transition day ±3 plus one day a week.
-  - **D2 exact boundaries:** latitude tuned until the sensor's own `peak_elevation` or `low_elevation` is exactly
-    0.00, −6.00, −12.00 or −18.00, asserting the §4.1 rule (peak 0.00 → `polar_night`; low 0.00 → `no_dusk`;
-    low −6.00 → `no_dusk`; peak −6.00 → `polar_night`; …).
+    oracle, state, `level`, `polar_night` and `dusk_dawn` equal to the oracle's. Prototype: 0.5–0.7 s per place.
+  - **D2 exact boundaries:** latitude bisected until the sensor's own `peak_elevation`/`low_elevation` is exactly
+    −6.00, −12.00 or −18.00 with the raw value just below it (peak −6.00 → `polar_night`, low −6.00 → `no_dusk`, …),
+    and bisected to where `polar_night` and `midnight_sun` begin, where astral's geometric peak/low must be −0.833°
+    within 0.01°.
+  - **D4 (first half):** no `zone.home` → `unavailable`.
+- `tests/test_22_daylight_level_lifecycle.py`:
   - **D3 local midnight:** at Tromsø the state changes at 00:00 Europe/Oslo on the first polar-night day, not at
-    00:00 UTC; the same across the 2026-10-25 DST change.
-  - **D4 recalculation:** no `zone.home` → `unavailable`; a core-config location change and a `template.reload` each
+    00:00 UTC; the peak follows the local date across the 2026-10-25 DST change.
+  - **D4 recalculation:** `zone.home` appearing, a core-config location change and a real `template.reload` each
     recalculate at once.
-  - **D5 centre rule end to end:** with the real `sun` integration at Tromsø on a polar-night day, 10-minute steps
-    for 24 h: `sun.sun` never `above_horizon`, `period_of_day` never `day`, level `polar_night`; a level-0 day shortly
-    before, with a peak of at least 0.1° (so `sun.sun`'s sampling interval cannot miss it), has at least one
-    `above_horizon`.
-  - **D6 restart:** with a stale restored state from an earlier date (`mock_restore_cache`), the `start` trigger
-    replaces it with today's value.
+  - **D5 almanac end to end:** with the real `sun` integration at Tromsø, 10-minute steps: on the first polar-night
+    day `period_of_day` never shows `day` (but does show `sunrise` and `sunset`); on a lit day before it with a peak
+    above −0.3° it does. Marked `expected_lingering_timers` because of `sun.sun`'s poll timer (§2.1). A
+    **characterisation test** pins HA's longer no-sunrise window (§2.1): on the eve of the almanac polar night HA
+    reports no sunrise; if HA changes this, the test fails and §2.1, D23 and the README note are revisited.
+  - **D6 restart:** with a stale restored state (`mock_restore_cache_with_extra_data`) and HA not yet running, the
+    `start` trigger replaces it with today's value.
 - `tests/test_21_period_of_day.py`, with a fake `sun.sun`:
-  - **P1 table:** elevations {5, 0.01, 0, −0.01, −5.99, −6, −6.01, −11.99, −12, −12.01, −17.99, −18, −18.01, −30} ×
-    `rising` {true, false} → exact state, `twilight`, `dusk_dawn`, icon.
-  - **P2:** missing `elevation` or `rising` → `unavailable`, no template error in the log.
+  - **P1 table:** elevations {5, 0, −0.43, −0.44, −5.99, −6, −6.01, −11.99, −12, −12.01, −17.99, −18, −18.01, −30} ×
+    `rising` {true, false} → exact state, `twilight`, `dusk_dawn`, icon; and a state change follows `sun.sun`.
+  - **P2:** no `sun.sun`, no attributes, no `elevation`, no `rising` or a non-numeric elevation → `unavailable`, and no
+    warning in the log.
 - **Mutations:** a separate `scripts/mutation_check_templates.py` with (file, name, anchor, replacement) entries that
-  runs only `tests/test_20_*.py` and `tests/test_21_*.py`; CI gets one more step. `scripts/mutation_check.py` is not
-  touched (D17). Each must turn at least one test red:
-  1. drop the refraction term; 2. `>= -6` → `> -6` in the band rule; 3. classify unrounded values; 4. only tonight's
-  midnight instead of the lower of the two; 5. `lat + δ` → `lat - δ` for the low; 6. drop polar precedence;
-  7. UTC date instead of local; 8. drop the 00:00 trigger; 9. drop the reload trigger; 10. swap `sunrise`/`sunset`
-  on `rising`; 11. drop `period_of_day`'s availability.
+  runs only the three template test files; CI gets one more step. `scripts/mutation_check.py` is not touched (D17).
+  Each must turn at least one test red (all 16 killed in the prototype):
+  `daylight_level`: 1. drop the refraction term; 2. depth band `> -6` instead of `>= -6`; 3. drop the rounding;
+  4. low from tonight's midnight only; 5. `lat - δ` instead of `lat + δ` for the midnights; 6. drop polar precedence;
+  7. UTC date instead of local; 8. drop the 00:00 trigger; 9. drop the start trigger; 10. drop the reload trigger;
+  11. drop the `zone.home` triggers; 12. sunrise at 0 instead of −0.833; 13. sunset at 0 instead of −0.833.
+  `period_of_day`: 14. swap `sunrise`/`sunset`; 15. drop the availability guard; 16. `day` above 0 instead of −0.44.
   Deliberately absent: dropping the equation-of-time correction (≤ 16 min shift of noon, ≈ 0.005°, below the
   rounding; it would only report a false survivor).
 
@@ -339,10 +366,10 @@ Later updates of the blueprints use `template.reload`.
 | B2 | `peak_elevation` vs `sun.sun` | within 0.05° of the highest recorded `sun.sun` elevation within ±10 min of that day's `next_noon`; the same for `low_elevation` around solar midnight |
 | B3 | `period_of_day` over one evening | every state change coincides with `sun.sun` crossing that band's boundary (times and elevations from the recorder) |
 | B4 | No side effects | no `lock`/`ttlock` service calls at boot and no automation errors since boot; the cabin automation back `on` (as in cabin acceptance A9b) |
-| B5 | Level changes at local midnight | not observable on the deploy day; covered by D3. **Follow-up live check 2026-11-26 00:00 Europe/Oslo**: `astronomical_dusk` → `polar_night` (and 2027-01-17 back), timestamps from the recorder |
+| B5 | Level changes at local midnight | not observable on the deploy day; covered by D3. **Follow-up live check at 00:00 Europe/Oslo on Hytta's first polar-night date** (recomputed on the device before deploying, §10; late November): `astronomical_dusk` → `polar_night`, and back in mid-January; timestamps from the recorder |
 | B6 | Import via the My-HA button for `domain: template` | after the merge (needs the GitHub raw URL) |
 
-At Hytta (≈ 70°N) the expected level until 2026-11-25 is `astronomical_dusk` (§2.3).
+At Hytta (≈ 70°N) the expected level on the deploy day (late September to mid-November) is `astronomical_dusk`.
 
 ## 9. Decisions record
 
@@ -351,10 +378,10 @@ At Hytta (≈ 70°N) the expected level until 2026-11-25 is `astronomical_dusk` 
 | D1 | **Two blueprints, one entity each**: `daylight_level` and `period_of_day` | HA allows one entity per template blueprint (`template/config.py:293-307`); the period changes many times a day from `sun.sun`, the level at most once a day from date and place, so each is tested and kept or dropped on its own. User approved (section 1) |
 | D2 | `daylight_level`'s **state is one nine-value scale** from `midnight_sun` to `astronomical_polar_night`, with a numeric `level` −4…4 | New automations use plain state triggers; the state means something south of the Arctic Circle ("so it will work outside of the arctic region"); the sign reads lighter/darker than an ordinary day, so `level > 0` is polar night of any depth |
 | D3 | States are plain strings, no `enum` device class | Template sensors have no `options` (`template/sensor.py:67`); the description lists the values |
-| D4 | **Shared bands** `day` > 0 ≥ `civil` ≥ −6 > `nautical` ≥ −12 > `astronomical` ≥ −18 > `night`, on values rounded to 2 decimals | `sun.sun`'s state uses > 0 (`sun/entity.py:165`); HA's phase code uses ≥ on lower bounds (`sun/entity.py:252-264`); rounding like `sun.sun` makes an exact −6.00 classify the same in both; fixes the original's 0.00 → `night` and its −6/−18 disagreements |
+| D4 | **Shared bands**: up/down by the almanac horizon (D7); depth bands `civil` ≥ −6 > `nautical` ≥ −12 > `astronomical` ≥ −18 > `night` on refracted values rounded to 2 decimals; `period_of_day`'s `day` is refracted > −0.44 | HA's phase code uses ≥ on lower bounds (`sun/entity.py:252-264`); rounding like `sun.sun` makes an exact −6.00 classify the same in both blueprints; fixes the original's 0.00 → `night` and its −6/−18 disagreements. Revised 2026-09-25 with D7 (the first draft had `day` > 0 on the false premise that `sun.sun`'s state uses 0) |
 | D5 | `period_of_day` keeps the six state names, `twilight`, the icon logic and the **instantaneous `dusk_dawn`** | The user's vocabulary; the user chose "Both" for `dusk_dawn` |
 | D6 | Both `dusk_dawn`s name the deepest dusk below the band; `false` becomes the string `none`; exact −6/−12/−18 move one band against the original | One attribute type for automations to compare; kept in step with `twilight` by D4. User approved |
-| D7 | **Horizon for `polar_night`/`midnight_sun` = refracted centre at 0°** (`sun.sun`'s state), not the almanac top edge (geometric −0.833°) | User's choice. Level ≥ 1 exactly when `sun.sun` never reports `above_horizon` and `period_of_day` never reports `day`. Cost: Bodø gets 13 polar-night days the almanac does not have; Tromsø's period is 26 Nov – 15 Jan against the published 27 Nov – 14 Jan (§2.4) |
+| D7 | **Horizon = the true almanac**: the sun is up when its top edge is above the horizon, a geometric centre elevation above −0.833°; `daylight_level` decides rise/set on geometric values, `period_of_day` on the refracted equivalent (> −0.44) | User's choice (asked twice, 2026-09-25). The first choice, "centre like `sun.sun`'s state", rested on my false claim that `sun.sun`'s state uses 0° (it uses refracted > −0.833°, §2.1); the second question wrongly said the almanac also matches HA's sunrise triggers. With the corrected facts: the almanac matches published dates and yr.no (Tromsø 28 Nov – 14 Jan, Bodø none), HA's sunset side exactly, and does not change if HA fixes astral. Cost: HA's own sunrise check reports ~5 more no-sunrise days at each end (D23) and `sun.sun`'s state can say `above_horizon` about 0.4° longer |
 | D8 | Peak and low are **calculated** from date and location with astral's NOAA arithmetic plus astral's refraction | Known from 00:00, no gaps after restarts or a fresh install; probe: 0.01° and 0 class mismatches 2026–2028. Rejected: sampling `sun.sun` at noon (level late until noon, gaps), the Spencer series (0.44–0.65°, 3–11 mismatches a year), `sun.sun` event times (only civil dawn/dusk exposed, cannot separate nautical from astronomical) |
 | D9 | Day = **local calendar date**; peak at its solar noon; low = the **lower of the two solar midnights** around that noon | `midnight_sun` then means the sun stays up for the whole solar day around today's noon, and the dusk class is the darker of last night and tonight; independent of time-zone quirks |
 | D10 | Location from `zone.home`'s `latitude`/`longitude` | Same `hass.config` source as `sun.sun`, follows core-config updates (`zone/__init__.py:381-402`, `helpers/sun.py:32-33`) |
@@ -365,24 +392,28 @@ At Hytta (≈ 70°N) the expected level until 2026-11-25 is `astronomical_dusk` 
 | D15 | `elevation_on_earth` is dropped in favour of the sun integration's `solar_elevation` sensor; `time_date` stays in the user's configuration | The sensor exists, disabled by default (`sun/sensor.py:80-84`); `time_date` is not a template and still loads (`time_date/sensor.py:43`) |
 | D16 | Tests use **astral as the oracle**, not a second copy of the port | A copy would pass whatever the port got wrong; astral is what `sun.sun` uses, so agreement with astral is agreement with HA |
 | D17 | Template mutations live in a **separate** `scripts/mutation_check_templates.py` running only the template tests, plus one CI step; the cabin script is untouched | Running the whole cabin suite per template mutation is slow; the cabin script belongs to another feature and is not restructured for this one |
-| D18 | Template tests are `test_20_*`/`test_21_*`; `hass_config_dir` gains one additive copy step | Master uses `test_00`–`test_13`; the fixture change cannot alter what the cabin tests see |
-| D19 | The **first** deploy restarts HA; later blueprint updates use `template.reload`. B5 is a follow-up on 2026-11-26, B6 after the merge | The template integration is not loaded on Hytta (§2.3), and a new top-level integration only loads at startup; the cabin automation has been through restarts before (cabin acceptance A9/A9b). The design conversation had assumed a reload, before the device was checked |
+| D18 | Template tests are `test_20_*`, `test_21_*`, `test_22_*` with helpers in `tests/template_helpers.py` and `tests/solar_oracle.py`; `hass_config_dir` gains one additive copy step | Master uses `test_00`–`test_13`; the fixture change cannot alter what the cabin tests see (the whole suite, cabin tests included, passed with it in the prototype: 257 tests) |
+| D19 | The **first** deploy restarts HA; later blueprint updates use `template.reload`. B5 is a follow-up on Hytta's first polar-night date, B6 after the merge | The template integration is not loaded on Hytta (§2.3), and a new top-level integration only loads at startup; the cabin automation has been through restarts before (cabin acceptance A9/A9b). The design conversation had assumed a reload, before the device was checked |
 | D20 | Hytta's latitude is recorded rounded to whole degrees only | The repository is public |
-| D21 | Sweep runtime budget 60 s, fallback to transition days ±3 plus weekly samples | `pytest-timeout` fails a test at 120 s |
+| D21 | Sweep runtime budget 60 s per place, fallback to transition days ±3 plus weekly samples; measured 0.5–0.7 s per place in the prototype, so no fallback | `pytest-timeout` fails a test at 120 s; freezegun freezes `time.monotonic`, so the budget is enforced by pytest-timeout, not inside the test |
 | D22 | On Hytta the entries go in a new `/config/templates.yaml` behind `template: !include templates.yaml` | Matches how `configuration.yaml` already includes `automations.yaml`, `scripts.yaml` and `scenes.yaml`; keeps the one-line change to `configuration.yaml` easy to back out |
+| D23 | HA's own sunrise check (astral 2.2's first pass, §2.1) is **not** reproduced; a characterisation test pins the difference and the README tells users that HA's sunrise trigger does not fire on a few days the level calls lit | Reproducing it would copy a bug into the blueprint (Bodø would get 31 polar-night days that do not exist) and would drift the day HA fixes it; the test tells us when that happens |
+| D24 | Test hygiene: `unload_templates` after each `daylight_level` test (a `template.reload` with `template: []`), and `expected_lingering_timers` only on the one test that loads the real `sun` integration | The harness fails on lingering timers; the midnight trigger's timer is ours to remove, `sun.sun`'s poll timer is core's (§2.1) and cannot be removed by unloading |
 
 ## 10. To verify on the device
 
 Checked 2026-09-25, results in §2.3: version, how `template:` would be held (it is absent), free entity ids, template
-repair issues, latitude (rounded) and next level change, the `sun` entry and `solar_elevation`'s registry state.
+repair issues, latitude (rounded), configured height (12 m, no effect: §2.1), the `sun` entry and `solar_elevation`'s
+registry state.
 
-On the deploy day, repeat: the version is still 2026.8.3 and both entity ids are still free.
+On the deploy day: the version is still 2026.8.3, both entity ids are still free, and Hytta's polar-night dates are
+recomputed under the almanac rule (dates only; the first-draft dates in §2.3 used the centre rule).
 
 ## 11. Limitations and future work
 
-- Terrain is ignored: a mountain can hide a sun that is "up" by the formula and by `sun.sun`.
+- Terrain is ignored: a mountain can hide a sun that is "up" by the almanac.
+- HA's sunrise trigger and `next_rising` disagree with the level on about five days at each end of the polar night
+  (D23); `sun.sun`'s `above_horizon` state uses yet another edge (§2.1).
 - The level describes the solar day around local noon; darkness at a given moment is `period_of_day`'s job.
-- The NOAA series is the one astral uses and is accurate for roughly 1800–2100; agreement with astral holds as long
-  as HA keeps using astral's algorithm.
-- Possible later inputs: an almanac (top-edge) horizon option, a zone other than `zone.home`, lowering
-  `min_version` after testing older cores.
+- The NOAA series is the one astral uses and is accurate for roughly 1800–2100.
+- Possible later inputs: a zone other than `zone.home`; lowering `min_version` after testing older cores.
