@@ -145,7 +145,7 @@ actions:
               to: "on"
           timeout: "{{ pre_dim_seconds }}"
         - alias: "Pre-dim: motion?"
-          if: "{{ wait.trigger is not none }}"
+          if: "{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}"
           then:
             - variables:
                 outcome: motion
@@ -180,10 +180,16 @@ actions:
                   to: "on"
               timeout: "{{ dimmed_seconds }}"
             - alias: "Dimmed: motion?"
-              if: "{{ wait.trigger is not none }}"
+              if: "{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}"
               then:
                 - variables:
                     outcome: motion
+        - alias: "Undo the dim"
+          if: "{{ outcome == 'motion' and lights | select('is_state', 'on') | list | count > 0 }}"
+          then:
+            - action: scene.turn_on
+              target:
+                entity_id: "{{ memory }}"
         - condition: template
           value_template: "{{ outcome == 'none' }}"
         - alias: "i. off"
