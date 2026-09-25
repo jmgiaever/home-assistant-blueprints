@@ -130,3 +130,68 @@ actions:
             action: light.turn_on
             target:
               entity_id: "{{ lights }}"
+
+  - alias: "Cycle"
+    repeat:
+      sequence:
+        - variables:
+            outcome: none
+        - alias: "a. wait until quiet"
+          wait_template: "{{ sensors | select('is_state', 'on') | list | count == 0 }}"
+        - alias: "c. pre-dim wait"
+          wait_for_trigger:
+            - trigger: state
+              entity_id: !input trigger_sensors
+              to: "on"
+          timeout: "{{ pre_dim_seconds }}"
+        - alias: "Pre-dim: motion?"
+          if: "{{ wait.trigger is not none }}"
+          then:
+            - variables:
+                outcome: motion
+        - condition: template
+          value_template: "{{ outcome == 'none' }}"
+        - alias: "e. snapshot the memory"
+          action: scene.create
+          data:
+            scene_id: "{{ memory_id }}"
+            snapshot_entities: "{{ lights | select('is_state', 'on') | list }}"
+        - alias: "f. dim"
+          if: "{{ 0 < dim_percentage | float(0) < 1 }}"
+          then:
+            - repeat:
+                for_each: >-
+                  {{ expand(lights) | selectattr('attributes.brightness', 'defined')
+                     | selectattr('attributes.brightness', 'is_number')
+                     | map(attribute='entity_id') | list }}
+                sequence:
+                  - action: light.turn_on
+                    target:
+                      entity_id: "{{ repeat.item }}"
+                    data:
+                      brightness: >-
+                        {{ [1, (state_attr(repeat.item, 'brightness') * dim_percentage | float) | round(0) | int] | max }}
+        - alias: "h. dimmed wait"
+          if: "{{ outcome == 'none' }}"
+          then:
+            - wait_for_trigger:
+                - trigger: state
+                  entity_id: !input trigger_sensors
+                  to: "on"
+              timeout: "{{ dimmed_seconds }}"
+            - alias: "Dimmed: motion?"
+              if: "{{ wait.trigger is not none }}"
+              then:
+                - variables:
+                    outcome: motion
+        - condition: template
+          value_template: "{{ outcome == 'none' }}"
+        - alias: "i. off"
+          action: light.turn_off
+          target:
+            entity_id: "{{ lights | select('is_state', 'on') | list }}"
+        - variables:
+            outcome: end
+      until:
+        - condition: template
+          value_template: "{{ outcome == 'end' }}"
