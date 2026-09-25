@@ -126,10 +126,18 @@ actions:
       - alias: "Entry: dark room"
         if: "{{ lights | select('is_state', 'on') | list | count == 0 }}"
         then:
-          - alias: "Entry: all on"
-            action: light.turn_on
-            target:
-              entity_id: "{{ lights }}"
+          - alias: "Entry: restore memory or all on"
+            if: >-
+              {% set saved = state_attr(memory, 'entity_id') | default([], true) %}
+              {{ saved | count > 0 and saved | reject('in', lights) | list | count == 0 }}
+            then:
+              - action: scene.turn_on
+                target:
+                  entity_id: "{{ memory }}"
+            else:
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ lights }}"
 
   - alias: "Cycle"
     repeat:
@@ -149,6 +157,13 @@ actions:
           then:
             - variables:
                 outcome: motion
+        - condition: template
+          value_template: "{{ outcome == 'none' }}"
+        - alias: "d. switched off by hand"
+          if: "{{ lights | select('is_state', 'on') | list | count == 0 }}"
+          then:
+            - variables:
+                outcome: end
         - condition: template
           value_template: "{{ outcome == 'none' }}"
         - alias: "e. snapshot the memory"
