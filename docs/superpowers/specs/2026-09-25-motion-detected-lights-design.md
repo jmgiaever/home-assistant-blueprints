@@ -72,7 +72,8 @@ itself.
 ### 4.2 One run
 
 ```
-ENTRY   motion:  no synced light on → lux check (§4.4) → restore memory, or all synced lights on if no memory
+ENTRY   motion:  no synced light on → lux check (§4.4) → restore memory, or all synced lights on if there is
+                 no memory or it holds a light that is not in synced_lights (D24)
                  any synced light on → leave them exactly as they are
         start/reloaded: no synced light on → stop;  some on → straight to the cycle
 
@@ -169,6 +170,14 @@ Memory scene: `scene.motion_lights_<automation object_id>` (e.g. `scene.motion_l
 - The hold's "any" is `condition: or` over `!input hold_conditions`. With no conditions the `or` is false (V2).
 - Memory exists when `state_attr(memory, 'entity_id')` is a non-empty list (V1).
 - Light calls use `continue_on_error: true` (D17).
+- A failing `condition:` step ends only the sequence it is in: inside a `repeat` it ends the pass (the cycle
+  relies on this), inside an `if` branch it ends the branch and the run carries on
+  (`helpers/script.py:511`). The entry gates (bright enough, no light on) therefore end the run with `stop:`.
+- The dim selects lights with `selectattr('attributes.brightness', 'defined')` before `'is_number'`: an
+  on/off-only light has no `brightness` attribute, and `is_number` on an undefined value raises
+  `UndefinedError`, which aborts the run and leaves the lights on (found by the planning spike, 2026-09-25).
+- An empty `scene.create` snapshot only logs "Empty scenes are not allowed" and keeps the old scene
+  (`components/homeassistant/scene.py:257`).
 - The blueprint contains no entity ids or room names.
 
 ## 7. Repository and tests
@@ -193,7 +202,8 @@ Memory scene: `scene.motion_lights_<automation object_id>` (e.g. `scene.motion_l
   returns to 0, and `scene.create` is called once per dim. T16 `delay: 0` runs to the end without waiting. T17 the
   seven migrated room configs (§8) load and run the housekeeping hold. T18 an unavailable light does not abort the run.
 - Mutation script `scripts/mutation_check_motion.py` (a separate file next to the cabin one). Each mutation must turn
-  the suite red: drop the on-light filter in the dim; drop the "some light still on" restore guard; drop the
+  the suite red: drop the on-light filter in the dim (that filter is the numeric-brightness filter: HA lights
+  report `brightness: None` while off, `components/light/__init__.py:1066`); drop the "some light still on" restore guard; drop the
   `max_hold` bound; drop the numeric lux filter; drop the string normalisation; swap the two hold positions; restore
   on motion before the dim; turn on at entry when a light is already on; drop the post-wait state check (D23); turn
   off all synced lights at the end instead of the on-lights (visible through the call list).
@@ -258,14 +268,17 @@ Deploy after the branch is merged, over `home-assistant.kgv14.dev`, in `/var/sna
 | D21 | Deploy needs `sudo`, asked before first use; backups, config check, restore and stop on failure | Root-owned config; user rule: never half-complete a deploy |
 | D22 | Current HA syntax throughout | F12; supported by the test HA and the instance |
 | D23 | After every motion wait, a sensor already `on` counts as motion | A sensor that turned on between two waits would otherwise be missed, and an occupied room would dim |
+| D24 | The memory is restored only if every light in it is still in `synced_lights`; otherwise all synced lights go on | Added while planning (Review Focus): the memory survives an automation reload, so after a light is removed from a room its old snapshot would switch that light on from the wrong room, the F7 failure again |
 
 ## 10. To verify (tests or device)
 
+V1–V3 were answered by a throwaway spike against HA 2026.8.3 on 2026-09-25 (all yes); the suite pins them.
+
 | # | Question | Where | If "no" |
 |---|---|---|---|
-| V1 | Does a `scene.create` scene expose `entity_id` listing its lights? | test | detect the memory by the scene state existing instead |
-| V2 | Does `condition: or` accept an empty `conditions` list and evaluate false? | test | guard the hold with `hold_conditions \| count > 0` |
-| V3 | Does a reloaded automation receive `automation_reloaded`? | test | drop the `reloaded` trigger; document that a reload mid-run leaves lights on until the next motion |
+| V1 | Does a `scene.create` scene expose `entity_id` listing its lights? **Yes** (`['light.room_a']`) | test | detect the memory by the scene state existing instead |
+| V2 | Does `condition: or` accept an empty `conditions` list and evaluate false? **Yes** | test | guard the hold with `hold_conditions \| count > 0` |
+| V3 | Does a reloaded automation receive `automation_reloaded`? **Yes**, changed and unchanged configs alike | test | drop the `reloaded` trigger; document that a reload mid-run leaves lights on until the next motion |
 | V4 | Does the bathroom speaker report `playing` while playing? | device, acceptance | map the hold to the states it reports |
 | V5 | Do all synced lights report `brightness` when on? | device, at deploy | on/off-only lights are skipped by the dim (D12); report which |
 
