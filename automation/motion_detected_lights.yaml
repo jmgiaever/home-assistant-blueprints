@@ -156,21 +156,25 @@ actions:
           data:
             scene_id: "{{ memory_id }}"
             snapshot_entities: "{{ lights | select('is_state', 'on') | list }}"
+        - alias: "Remember the brightness the dim changes"
+          variables:
+            pre_dim_levels: >-
+              {% set ns = namespace(levels={}) %}
+              {% if 0 < dim_percentage | float(0) < 1 %}
+                {% for s in expand(lights) if s.attributes.brightness is defined and s.attributes.brightness is number %}
+                  {% set ns.levels = dict(ns.levels, **{s.entity_id: s.attributes.brightness}) %}
+                {% endfor %}
+              {% endif %}
+              {{ ns.levels }}
         - alias: "f. dim"
-          if: "{{ 0 < dim_percentage | float(0) < 1 }}"
-          then:
-            - repeat:
-                for_each: >-
-                  {{ expand(lights) | selectattr('attributes.brightness', 'defined')
-                     | selectattr('attributes.brightness', 'is_number')
-                     | map(attribute='entity_id') | list }}
-                sequence:
-                  - action: light.turn_on
-                    target:
-                      entity_id: "{{ repeat.item }}"
-                    data:
-                      brightness: >-
-                        {{ [1, (state_attr(repeat.item, 'brightness') * dim_percentage | float) | round(0) | int] | max }}
+          repeat:
+            for_each: "{{ pre_dim_levels | list }}"
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ repeat.item }}"
+                data:
+                  brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
         - alias: "h. dimmed wait"
           if: "{{ outcome == 'none' }}"
           then:
@@ -185,11 +189,16 @@ actions:
                 - variables:
                     outcome: motion
         - alias: "Undo the dim"
-          if: "{{ outcome == 'motion' and lights | select('is_state', 'on') | list | count > 0 }}"
+          if: "{{ outcome == 'motion' }}"
           then:
-            - action: scene.turn_on
-              target:
-                entity_id: "{{ memory }}"
+            - repeat:
+                for_each: "{{ pre_dim_levels | list | select('is_state', 'on') | list }}"
+                sequence:
+                  - action: light.turn_on
+                    target:
+                      entity_id: "{{ repeat.item }}"
+                    data:
+                      brightness: "{{ pre_dim_levels[repeat.item] }}"
         - condition: template
           value_template: "{{ outcome == 'none' }}"
         - alias: "i. off"

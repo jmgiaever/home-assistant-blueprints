@@ -62,3 +62,15 @@ async def test_d23_motion_while_the_dim_is_being_sent_is_not_lost(
     await clock(25)  # the dimmed wait saw no new 'on' and timed out at T0 + 60
     assert lights.brightness(CEILING) == 255 and lights.brightness(LAMP) == 255
     assert current(hass) == 1
+
+
+async def test_t6_only_the_lights_still_on_get_their_brightness_back(
+    hass: HomeAssistant, lights: FakeLights, room, clock
+) -> None:
+    """One of two dimmed lights is switched off by hand; motion restores the other one only (D6, D26)."""
+    await dim_after_a_stay(hass, lights, room, clock)
+    lights.set(LAMP, False)
+    lights.calls.clear()
+    await set_state(hass, MOTION, "on")
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness": 180})]
+    assert lights.brightness(CEILING) == 180 and not lights.is_on(LAMP)
