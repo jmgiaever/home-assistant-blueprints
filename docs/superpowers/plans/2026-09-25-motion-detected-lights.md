@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-motion-detected-lights-design.md` — read it first. F1–F12, D1–D24, T1–T18, V1–V5 and A1–A9 below refer to it. **Appendix A** of this plan is the finished blueprint; Tasks 1–8 build it step by step.
 
-**How this plan was checked (2026-09-25):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8, applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (64 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 21 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
+**How this plan was checked (2026-09-25):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8, applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (65 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 21 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
 
 ## Global Constraints
 
@@ -21,7 +21,8 @@
 - Inputs, exactly: `trigger_sensors`, `synced_lights`, `illuminance_sensors`, `illuminance_threshold`, `dim_percentage`, `delay`, `hold_conditions`, `hold_before_dim`, `max_hold` (spec §5). No `after_wait_actions`, no `wait_actions_before_dim`.
 - Delay split: pre-dim = round(delay × 40) s, dimmed = round(delay × 60) − pre-dim (D11).
 - Dim brightness = max(1, round(brightness × dim_percentage)); skipped when dim_percentage is 0 or 1 (D12). HA's `round` filter is Python's `round`, so tests compute expected values with `round()`: 255 × 0.3 → 76.
-- Memory scene `scene.motion_lights_<automation object_id>` (D15); restored only if every light in it is in `synced_lights` (D24).
+- Memory scene `scene.motion_lights_<automation object_id>` (D15); restored only at entry and only if every light in it is in `synced_lights` (D24).
+- The undo of the dim is per light (D26): right before the dim, the run variable `pre_dim_levels` (a dict `{entity_id: brightness}` of the lights the dim will change) is filled; on motion, each light in it that is still on gets that brightness back. A light switched off by hand during the dim stays off. The memory scene is not used for the undo.
 - No `system_log.write` (D16). No entity ids or room names in the blueprint.
 - Current syntax: `triggers:`/`trigger:`, `conditions:`, `actions:`/`action:` (D22).
 - Tests live in `tests/motion_lights/`. Do not modify the cabin's files: `tests/conftest.py`, `tests/fakes.py`, `tests/test_0*.py`, `tests/ttlock_events.py`, `automation/cabin_auto_lock.yaml`, `scripts/mutation_check.py`.
@@ -836,9 +837,9 @@ git commit -m "feat(motion-detected-lights): countdown from a quiet room to ligh
 
 **Interfaces:**
 - Consumes: `FakeLights.after_call` (Task 1), the cycle (Task 2).
-- Produces: the `Undo the dim` step (restore the memory scene when motion returned after the dim and some light is still on) and the post-wait state check `or sensors | select('is_state', 'on') | list | count > 0` on both motion checks (D23).
+- Produces: the run variable `pre_dim_levels` (a dict `{entity_id: brightness}` of the lights the dim will change, `{}` when the dim is skipped), filled by the step `Remember the brightness the dim changes` right before `f. dim`, which now iterates it; the `Undo the dim` step (when motion returned after the dim, each light in `pre_dim_levels` that is still on gets its brightness back — D26, per light, no scene); and the post-wait state check `or sensors | select('is_state', 'on') | list | count > 0` on both motion checks (D23).
 
-Only the dimmed wait's check can be forced from a test: the dim's service call is the one moment the harness runs code between two waits (`after_call`). The pre-dim check is the same expression for the same gap; Task 6 adds it to the hold as well.
+Only the dimmed wait's check can be forced from a test: the dim's service call is the one moment the harness runs code between two waits (`after_call`). The pre-dim check is the same expression for the same gap; Task 6 adds it to the hold as well. The per-light undo replaced a `scene.turn_on` of the memory scene during execution (Task 3 review, ruling R2): restoring the whole scene turned a light switched off by hand back on whenever another light was still on. `pre_dim_levels` is one dict built in a single template pass because `expand()` does not return entities in a stable order across calls, so two parallel lists paired the wrong light with the wrong level.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -909,12 +910,24 @@ async def test_d23_motion_while_the_dim_is_being_sent_is_not_lost(
     await clock(25)  # the dimmed wait saw no new 'on' and timed out at T0 + 60
     assert lights.brightness(CEILING) == 255 and lights.brightness(LAMP) == 255
     assert current(hass) == 1
+
+
+async def test_t6_only_the_lights_still_on_get_their_brightness_back(
+    hass: HomeAssistant, lights: FakeLights, room, clock
+) -> None:
+    """One of two dimmed lights is switched off by hand; motion restores the other one only (D6, D26)."""
+    await dim_after_a_stay(hass, lights, room, clock)
+    lights.set(LAMP, False)
+    lights.calls.clear()
+    await set_state(hass, MOTION, "on")
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness": 180})]
+    assert lights.brightness(CEILING) == 180 and not lights.is_on(LAMP)
 ```
 
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `uv run pytest tests/motion_lights/test_03_undo_dim.py -q`
-Expected: 2 failed (`test_t5_…`: nothing restores the lights; `test_d23_…`: the lights go off while the sensor is on). `test_t6_…` passes already (*guard* for the "some light still on" condition; mutation 2 proves it).
+Expected: 3 failed (`test_t5_…` and `test_t6_only_the_lights_…`: nothing restores the lights; `test_d23_…`: the lights go off while the sensor is on). `test_t6_a_hand_off_…` passes already (*guard* for the on-filter in the undo; mutation 2 proves it).
 
 - [ ] **Step 3: Implement**
 
@@ -949,6 +962,50 @@ with:
 Edit 3 — replace this block (it occurs exactly once):
 
 ```yaml
+        - alias: "f. dim"
+          if: "{{ 0 < dim_percentage | float(0) < 1 }}"
+          then:
+            - repeat:
+                for_each: >-
+                  {{ expand(lights) | selectattr('attributes.brightness', 'defined')
+                     | selectattr('attributes.brightness', 'is_number')
+                     | map(attribute='entity_id') | list }}
+                sequence:
+                  - action: light.turn_on
+                    target:
+                      entity_id: "{{ repeat.item }}"
+                    data:
+                      brightness: >-
+                        {{ [1, (state_attr(repeat.item, 'brightness') * dim_percentage | float) | round(0) | int] | max }}
+```
+
+with:
+
+```yaml
+        - alias: "Remember the brightness the dim changes"
+          variables:
+            pre_dim_levels: >-
+              {% set ns = namespace(levels={}) %}
+              {% if 0 < dim_percentage | float(0) < 1 %}
+                {% for s in expand(lights) if s.attributes.brightness is defined and s.attributes.brightness is number %}
+                  {% set ns.levels = dict(ns.levels, **{s.entity_id: s.attributes.brightness}) %}
+                {% endfor %}
+              {% endif %}
+              {{ ns.levels }}
+        - alias: "f. dim"
+          repeat:
+            for_each: "{{ pre_dim_levels | list }}"
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ repeat.item }}"
+                data:
+                  brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
+```
+
+Edit 4 — replace this block (it occurs exactly once):
+
+```yaml
         - condition: template
           value_template: "{{ outcome == 'none' }}"
         - alias: "i. off"
@@ -958,11 +1015,16 @@ with:
 
 ```yaml
         - alias: "Undo the dim"
-          if: "{{ outcome == 'motion' and lights | select('is_state', 'on') | list | count > 0 }}"
+          if: "{{ outcome == 'motion' }}"
           then:
-            - action: scene.turn_on
-              target:
-                entity_id: "{{ memory }}"
+            - repeat:
+                for_each: "{{ pre_dim_levels | list | select('is_state', 'on') | list }}"
+                sequence:
+                  - action: light.turn_on
+                    target:
+                      entity_id: "{{ repeat.item }}"
+                    data:
+                      brightness: "{{ pre_dim_levels[repeat.item] }}"
         - condition: template
           value_template: "{{ outcome == 'none' }}"
         - alias: "i. off"
@@ -970,14 +1032,16 @@ with:
 
 - [ ] **Step 4: Run the tests and see them pass**
 
-Run: `uv run pytest tests/motion_lights -q` → Expected: 16 passed. Run: `uv run ruff check .` → no findings.
+Run: `uv run pytest tests/motion_lights -q` → Expected: 17 passed. Run: `uv run ruff check .` → no findings.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add tests/motion_lights/test_03_undo_dim.py automation/motion_detected_lights.yaml
-git commit -m "feat(motion-detected-lights): motion during the dim restores the lights; no motion lost between waits (T5, D23)"
+git commit -m "feat(motion-detected-lights): motion during the dim restores the lights per light; no motion lost between waits (T5, D23, D26)"
 ```
+
+(On the branch this task landed as two commits: the scene-based undo from the original brief, then the per-light fix `fix(motion-detected-lights): undo the dim per light …` after the task review.)
 
 ---
 
@@ -1150,7 +1214,7 @@ with:
 
 - [ ] **Step 4: Run the tests and see them pass**
 
-Run: `uv run pytest tests/motion_lights -q` → Expected: 21 passed. Run: `uv run ruff check .` → no findings.
+Run: `uv run pytest tests/motion_lights -q` → Expected: 22 passed. Run: `uv run ruff check .` → no findings.
 
 - [ ] **Step 5: Commit**
 
@@ -1266,7 +1330,7 @@ with:
 
 - [ ] **Step 4: Run the tests and see them pass**
 
-Run: `uv run pytest tests/motion_lights -q` → Expected: 27 passed. Run: `uv run ruff check .` → no findings.
+Run: `uv run pytest tests/motion_lights -q` → Expected: 28 passed. Run: `uv run ruff check .` → no findings.
 
 - [ ] **Step 5: Commit**
 
@@ -1481,7 +1545,7 @@ with:
 
 - [ ] **Step 4: Run the tests and see them pass**
 
-Run: `uv run pytest tests/motion_lights -q` → Expected: 34 passed. Run: `uv run ruff check .` → no findings.
+Run: `uv run pytest tests/motion_lights -q` → Expected: 35 passed. Run: `uv run ruff check .` → no findings.
 
 - [ ] **Step 5: Commit**
 
@@ -1635,7 +1699,7 @@ with:
 
 - [ ] **Step 4: Run the tests and see them pass**
 
-Run: `uv run pytest tests/motion_lights -q` → Expected: 39 passed. Run: `uv run ruff check .` → no findings.
+Run: `uv run pytest tests/motion_lights -q` → Expected: 40 passed. Run: `uv run ruff check .` → no findings.
 
 - [ ] **Step 5: Commit**
 
@@ -1653,7 +1717,7 @@ git commit -m "feat(motion-detected-lights): switch off lights left on after an 
 - Create: `tests/motion_lights/test_08_robustness.py`
 
 **Interfaces:**
-- Produces: string normalisation of `trigger_sensors`, `synced_lights`, `illuminance_sensors` (D14) and `continue_on_error: true` on the five light/scene calls (D17). After this task the blueprint equals Appendix A.
+- Produces: string normalisation of `trigger_sensors`, `synced_lights`, `illuminance_sensors` (D14) and `continue_on_error: true` on the five light/scene calls — entry restore, entry all-on, dim, undo, off (D17). After this task the blueprint equals Appendix A.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1813,29 +1877,27 @@ with:
 Edit 4 — replace this block (it occurs exactly once):
 
 ```yaml
-                        {{ [1, (state_attr(repeat.item, 'brightness') * dim_percentage | float) | round(0) | int] | max }}
+                  brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
 ```
 
 with:
 
 ```yaml
-                        {{ [1, (state_attr(repeat.item, 'brightness') * dim_percentage | float) | round(0) | int] | max }}
-                    continue_on_error: true
+                  brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
+                continue_on_error: true
 ```
 
 Edit 5 — replace this block (it occurs exactly once):
 
 ```yaml
-                entity_id: "{{ memory }}"
-        - condition: template
+                      brightness: "{{ pre_dim_levels[repeat.item] }}"
 ```
 
 with:
 
 ```yaml
-                entity_id: "{{ memory }}"
-              continue_on_error: true
-        - condition: template
+                      brightness: "{{ pre_dim_levels[repeat.item] }}"
+                    continue_on_error: true
 ```
 
 Edit 6 — replace this block (it occurs exactly once):
@@ -1855,7 +1917,7 @@ with:
 
 - [ ] **Step 5: Check the blueprint against Appendix A**
 
-The file must now equal Appendix A exactly. Run: `uv run pytest tests/motion_lights -q` → Expected: 44 passed. Run: `uv run pytest -q` → the cabin suite plus these. Run: `uv run ruff check .` → no findings.
+The file must now equal Appendix A exactly. Run: `uv run pytest tests/motion_lights -q` → Expected: 45 passed. Run: `uv run pytest -q` → the cabin suite plus these. Run: `uv run ruff check .` → no findings.
 
 - [ ] **Step 6: Commit**
 
@@ -2654,7 +2716,7 @@ The custom loader is a `SafeLoader` subclass: only local tags such as `!secret`/
 
 - [ ] **Step 4: Run the tests and see them pass**
 
-Run: `uv run pytest tests/motion_lights/test_10_migration.py -q` → Expected: 8 passed. Run: `uv run pytest tests/motion_lights -q` → 64 passed. Run: `uv run ruff check .` → no findings.
+Run: `uv run pytest tests/motion_lights/test_10_migration.py -q` → Expected: 8 passed. Run: `uv run pytest tests/motion_lights -q` → 65 passed. Run: `uv run ruff check .` → no findings.
 
 - [ ] **Step 5: Commit**
 
@@ -2701,11 +2763,11 @@ TIMEOUT = 300
 
 MUTATIONS: list[tuple[str, str, str]] = [
     ("dim lights without a brightness (drop the numeric-brightness filter)",
-     "                     | selectattr('attributes.brightness', 'is_number')\n",
-     ""),
-    ("undo the dim after a hand-off (drop the 'some light still on' guard)",
-     "{{ outcome == 'motion' and lights | select('is_state', 'on') | list | count > 0 }}",
-     "{{ outcome == 'motion' }}"),
+     " if s.attributes.brightness is defined and s.attributes.brightness is number %}",
+     " if s.attributes.brightness is defined %}"),
+    ("undo the dim on a light switched off by hand (drop the on-filter in the undo)",
+     "for_each: \"{{ pre_dim_levels | list | select('is_state', 'on') | list }}\"",
+     "for_each: \"{{ pre_dim_levels | list }}\""),
     ("hold without a limit (drop max_hold)",
      "{{ outcome == 'none' and now().timestamp() < hold_until }}",
      "{{ outcome == 'none' }}"),
@@ -2773,8 +2835,8 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "                    if: \"{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}\"",
      "alias: \"Hold: motion?\"\n                    if: \"{{ false }}\""),
     ("dim a very dim light to off",
-     "{{ [1, (state_attr(repeat.item, 'brightness')",
-     "{{ [0, (state_attr(repeat.item, 'brightness')"),
+     "{{ [1, (pre_dim_levels[repeat.item]",
+     "{{ [0, (pre_dim_levels[repeat.item]"),
     ("stay dark in a darker room (lux comparison reversed)",
      "and (lux_values | sum / lux_values | count) > lux_threshold | float }}",
      "and (lux_values | sum / lux_values | count) < lux_threshold | float }}"),
@@ -2895,7 +2957,7 @@ git commit -m "chore(motion-detected-lights): mutation check, CI step, README se
 
 - [ ] **Step 1: Full suite, lint and mutations on the pinned HA (2026.8.3)**
 
-Run: `uv run pytest -q` → Expected: all pass (154 cabin + 64 motion).
+Run: `uv run pytest -q` → Expected: all pass (154 cabin + 65 motion).
 Run: `uv run ruff check .` → Expected: no findings.
 Run: `uv run python scripts/mutation_check_motion.py` → Expected: `all 21 mutations killed`.
 
@@ -2908,7 +2970,7 @@ uv pip install --python /tmp/ha-2026.9.3-motion/bin/python pytest-homeassistant-
 /tmp/ha-2026.9.3-motion/bin/python -m pytest tests/motion_lights -q -p no:cacheprovider
 ```
 
-Expected: `2026.9.3`, then 64 passed. Report the numbers. If anything fails on 2026.9.3 only, stop: that is a finding for the spec, not something to patch around. Remove `/tmp/ha-2026.9.3-motion` afterwards.
+Expected: `2026.9.3`, then 65 passed. Report the numbers. If anything fails on 2026.9.3 only, stop: that is a finding for the spec, not something to patch around. Remove `/tmp/ha-2026.9.3-motion` afterwards.
 
 After this task: whole-branch review, one fix wave, a scoped re-review, then merge `master` **into** this branch and resolve there. The user merges the branch out. Tasks 13–14 start only after that.
 
@@ -3266,22 +3328,26 @@ actions:
           data:
             scene_id: "{{ memory_id }}"
             snapshot_entities: "{{ lights | select('is_state', 'on') | list }}"
+        - alias: "Remember the brightness the dim changes"
+          variables:
+            pre_dim_levels: >-
+              {% set ns = namespace(levels={}) %}
+              {% if 0 < dim_percentage | float(0) < 1 %}
+                {% for s in expand(lights) if s.attributes.brightness is defined and s.attributes.brightness is number %}
+                  {% set ns.levels = dict(ns.levels, **{s.entity_id: s.attributes.brightness}) %}
+                {% endfor %}
+              {% endif %}
+              {{ ns.levels }}
         - alias: "f. dim"
-          if: "{{ 0 < dim_percentage | float(0) < 1 }}"
-          then:
-            - repeat:
-                for_each: >-
-                  {{ expand(lights) | selectattr('attributes.brightness', 'defined')
-                     | selectattr('attributes.brightness', 'is_number')
-                     | map(attribute='entity_id') | list }}
-                sequence:
-                  - action: light.turn_on
-                    target:
-                      entity_id: "{{ repeat.item }}"
-                    data:
-                      brightness: >-
-                        {{ [1, (state_attr(repeat.item, 'brightness') * dim_percentage | float) | round(0) | int] | max }}
-                    continue_on_error: true
+          repeat:
+            for_each: "{{ pre_dim_levels | list }}"
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ repeat.item }}"
+                data:
+                  brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
+                continue_on_error: true
         - alias: "g. hold dimmed"
           if: "{{ not (hold_before_dim | bool(true)) }}"
           then: *hold
@@ -3299,12 +3365,17 @@ actions:
                 - variables:
                     outcome: motion
         - alias: "Undo the dim"
-          if: "{{ outcome == 'motion' and lights | select('is_state', 'on') | list | count > 0 }}"
+          if: "{{ outcome == 'motion' }}"
           then:
-            - action: scene.turn_on
-              target:
-                entity_id: "{{ memory }}"
-              continue_on_error: true
+            - repeat:
+                for_each: "{{ pre_dim_levels | list | select('is_state', 'on') | list }}"
+                sequence:
+                  - action: light.turn_on
+                    target:
+                      entity_id: "{{ repeat.item }}"
+                    data:
+                      brightness: "{{ pre_dim_levels[repeat.item] }}"
+                    continue_on_error: true
         - condition: template
           value_template: "{{ outcome == 'none' }}"
         - alias: "i. off"

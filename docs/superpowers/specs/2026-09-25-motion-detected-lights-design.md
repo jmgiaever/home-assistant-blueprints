@@ -96,13 +96,14 @@ CYCLE   (repeat; going round again needs a real motion event)
   c. pre-dim: wait ⅔·delay for motion                               → motion? next pass
   d. no synced light on (switched off by hand) → END, memory untouched
   e. snapshot the synced lights that are on → memory scene
-  f. dim each on-light that has a brightness to max(1, round(brightness × dim_percentage));
+  f. remember each on-light's brightness, then dim it to max(1, round(brightness × dim_percentage));
      skipped when dim_percentage is 0 or 1
-  g. hold   [if not hold_before_dim], lights dimmed                 → motion? restore, next pass
-  h. dimmed: wait ⅓·delay for motion                                → motion? restore, next pass
+  g. hold   [if not hold_before_dim], lights dimmed                 → motion? undo, next pass
+  h. dimmed: wait ⅓·delay for motion                                → motion? undo, next pass
   i. turn off the synced lights that are on → END
 
-restore = scene.turn_on memory, only if some synced light is still on
+undo    = each light the dim changed that is still on gets its remembered brightness back (D26);
+          the memory scene is used only at entry
 motion  = a trigger sensor changed to 'on' during the wait, or one is 'on' when the wait ends (D23)
 ```
 
@@ -113,7 +114,8 @@ Consequences:
   off. Without memory (first use, or after an HA restart, because `scene.create` scenes are not persisted) all synced
   lights go on.
 - **A manual off stays off until the room is empty.** Within a run nothing turns lights on except undoing the
-  blueprint's own dim, and that only while some light is still on. A hand-off during the stay ends the run at step d,
+  blueprint's own dim, and that only for the lights that are still on: a light switched off by hand during the dim
+  stays off while the others get their brightness back (D26). A hand-off during the stay ends the run at step d,
   once the room has been empty for the hold and the pre-dim delay; the next motion after that turns the lights on.
 - **Lights on at entry are left alone:** a wall-switch or app-on followed by motion is not overridden. The countdown
   then applies to them as usual once the room is quiet.
@@ -191,6 +193,10 @@ Memory scene: `scene.motion_lights_<automation object_id>` (e.g. `scene.motion_l
   `UndefinedError`, which aborts the run and leaves the lights on (found by the planning spike, 2026-09-25).
 - An empty `scene.create` snapshot only logs "Empty scenes are not allowed" and keeps the old scene
   (`components/homeassistant/scene.py:257`).
+- The pre-dim brightness is kept in one run variable, a dict `{entity_id: brightness}` built in a single template
+  pass (`dict(ns.levels, **{...})` in a `namespace` loop). Two parallel lists were tried first and failed: `expand()`
+  does not return entities in a stable order across calls, so an index lookup paired the wrong light with the wrong
+  level (found during Task 3's fix round, 2026-09-26).
 - The blueprint contains no entity ids or room names.
 
 ## 7. Repository and tests
@@ -216,7 +222,7 @@ Memory scene: `scene.motion_lights_<automation object_id>` (e.g. `scene.motion_l
   seven migrated room configs (§8) load and run the housekeeping hold. T18 an unavailable light does not abort the run.
 - Mutation script `scripts/mutation_check_motion.py` (a separate file next to the cabin one). Each mutation must turn
   the suite red: drop the on-light filter in the dim (that filter is the numeric-brightness filter: HA lights
-  report `brightness: None` while off, `components/light/__init__.py:1066`); drop the "some light still on" restore guard; drop the
+  report `brightness: None` while off, `components/light/__init__.py:1066`); undo the dim on a light switched off by hand (drop the on-filter in the undo, D26); drop the
   `max_hold` bound; drop the numeric lux filter; drop the string normalisation; swap the two hold positions; restore
   on motion before the dim; turn on at entry when a light is already on; drop the post-wait state check (D23); turn
   off all synced lights at the end instead of the on-lights (visible through the call list).
@@ -279,6 +285,7 @@ Deploy after the branch is merged, over `home-assistant.kgv14.dev`, in `/var/sna
 | D17 | Light calls use `continue_on_error: true` | One failing light must not abort the run and leave the others on, which is the stall class again |
 | D18 | The seven configs are migrated at deploy, in the same reload as the blueprint; input names stay where the meaning is unchanged | All seven are the owner's YAML packages; one atomic swap; they are all off, so nothing changes in the house until a room is switched on |
 | D19 | Inner living room and Entrance hold dimmed; the living rooms hold on each other's motion; the bathroom holds while housekeeping is on, the speaker plays, or (amended by D25) the raw humidity is above 60 % | User choices 2026-09-25. The original "humidity_change > 0" (rising = the shower is running) cannot be used: that sensor no longer exists (§2) |
+| D26 | The undo of the dim is per light: the brightness of every light the dim changes is remembered in a run variable; on motion each of those lights that is still on gets it back; the memory scene is not used for the undo | Task 3 review, 2026-09-26: restoring the whole memory scene turned a light switched off by hand during the dim back on whenever another light was still on, against D6. Per-light undo also frees the undo from the memory scene, so a failed `scene.create` or a stale scene can no longer mis-restore. Cost: two more steps in the cycle |
 | D25 | At deploy the room files get today's entity ids: the Inner living room automation becomes "Dining room: Motion active lights" (id `dining_room_motion_active_lights`, the dining-room chandelier and motion sensor; its file keeps its path), the living room loses the piano light, the kitchen and bathroom lights get their `…_lights` names, and the bathroom holds on `sensor.master_bathroom_motion_sensor_humidity` > 60 % | Six of the 2024 entity ids no longer exist (§2), so the migrated automations would never work as written. Joachim chose the rename (2026-09-26) and a raw-humidity threshold ("nobody has been showering there for months"). 60 % sits above every reading of the last ten days (max 54); it is a guess until a shower is measured (V6) |
 | D20 | Tests in `tests/motion_lights/` with their own conftest and a separate mutation script; shared HA pin, plus one run on 2026.9.3 before deploy | Stays out of the cabin's files; the home instance runs a newer HA than the pin |
 | D21 | Deploy needs `sudo`, asked before first use; backups, config check, restore and stop on failure | Root-owned config; user rule: never half-complete a deploy |
