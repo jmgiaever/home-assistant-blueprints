@@ -3,7 +3,7 @@
 **Status:** draft for review, 2026-09-25. Branch `worktree-feat+polarnight-lvl`, based on `master` at `d0fda62`.
 **Evidence:** Home Assistant core 2026.8.3 and astral 2.2 as installed in the repo's venv (file:line references in
 §2), and throwaway probes run during the design conversation 2026-09-24/25 (Python, not committed; their results are
-recorded in §2.3 and the durable version of the accuracy probe is test D1).
+recorded in §2.4 and the durable version of the accuracy probe is test D1).
 **Target:** two new blueprints in this repository, deployed to Hytta.
 
 ## 1. Goal
@@ -56,7 +56,20 @@ four depths of polar night. The level is for **new automations**; nothing reads 
 - `scripts/mutation_check.py:205-213`: every mutation runs the whole suite with `-x` under a 30-minute cap; the list is
   specific to `automation/cabin_auto_lock.yaml`. CI (`.github/workflows/test.yml`) runs ruff, pytest and that script.
 
-### 2.3 Probe results (throwaway, 2026-09-24/25)
+### 2.3 Hytta (read-only over the SSH master, 2026-09-25 18:4x)
+
+| Item | Fact |
+|---|---|
+| Version | `/config/.HA_VERSION` = 2026.8.3 |
+| `configuration.yaml` | `default_config:`, `automation:`/`script:`/`scene:` each `!include` a file; **no `template:` key, no packages**. `default_config` does not depend on `template` (`components/default_config/manifest.json`) |
+| Template integration | **Not loaded** (indirect: no `template:` key, no template config entries, and `/config/blueprints/template/` is absent although the integration's setup populates it, `components/template/__init__.py:46-51`). So `template.reload` does not exist there yet |
+| Pasted configuration | Not on Hytta: no YAML mentions `period_of_day`, `elevation_on_earth` or `platform: template`; no template repair issue (9 issues, none from `template`). It comes from another installation |
+| Entity ids | `sensor.period_of_day` and `sensor.daylight_level` are free |
+| Sun | `sun` config entry loaded; `sensor.sun_solar_elevation` exists with `disabled_by: integration` |
+| Location | latitude ≈ 70°N (rounded, D20), time zone Europe/Oslo |
+| Level at Hytta (astral oracle, §4 rules) | 2026-09-25 `astronomical_dusk`; next changes **2026-11-26 → `polar_night`**, 2027-01-17 → `astronomical_dusk`, 2027-03-27 → `nautical_dusk`, 2027-04-12 → `civil_dusk` |
+
+### 2.4 Probe results (throwaway, 2026-09-24/25)
 
 - **Latitude thresholds.** The winter-solstice peak is ≈ 90° − lat − 23.44°, so a level whose threshold is *t* begins
   at lat ≈ 66.56° − *t*: sun below the horizon all day from 66.6°, civil polar night from 72.6°, nautical from 78.6°,
@@ -304,27 +317,32 @@ guards all of them.
 Over the SSH master `~/.ssh/cm/lav918` (one YubiKey touch to open). Config in the docker volume
 `/var/snap/docker/common/var-lib-docker/volumes/homeassistant-config/_data`.
 
-**Pre-deploy checks (read-only):** see §10.
+**Pre-deploy checks (read-only):** done 2026-09-25 (§2.3); repeat the version and entity-id checks on the deploy day.
 
 **Deploy** — stop before the next step if one fails:
-1. Back up the file that receives the `template:` entries (`.bak-<timestamp>`).
+1. Back up `configuration.yaml` (`.bak-<timestamp>`).
 2. Copy both blueprints to `/config/blueprints/template/jmgiaever/`.
-3. Add the two `use_blueprint` entries (§5) in the form Hytta already uses for `template:`.
-4. `check_config`, then `template.reload`. No restart.
-5. With the user's confirmation, enable the `sun` integration's `solar_elevation` entity.
+3. Create `/config/templates.yaml` with the two `use_blueprint` entries (§5) and add `template: !include
+   templates.yaml` to `configuration.yaml`, the same pattern as `automation:`/`script:`/`scene:` (D22).
+4. `check_config`, then, with the user's go-ahead, **restart** (`docker restart -t 60 homeassistant`, as in the
+   cabin deploys): the template integration is not loaded yet, so there is no `template.reload` (§2.3, D19). On
+   first load HA also populates `blueprints/template/` with core's example blueprint; that is expected.
+5. With the user's confirmation, enable `sensor.sun_solar_elevation`.
+
+Later updates of the blueprints use `template.reload`.
 
 **Acceptance** (report measured numbers; anything not measured is reported as not verified):
 
 | # | Check | Pass when |
 |---|---|---|
-| B1 | Both entities after the reload | present, states in the allowed sets, no template errors in the log since the reload |
+| B1 | Both entities after the restart | present, states in the allowed sets, `daylight_level` = `astronomical_dusk` with a value rendered by the `start` trigger (not restored: there is nothing to restore on first load), no template errors in the log since boot |
 | B2 | `peak_elevation` vs `sun.sun` | within 0.05° of the highest recorded `sun.sun` elevation within ±10 min of that day's `next_noon`; the same for `low_elevation` around solar midnight |
 | B3 | `period_of_day` over one evening | every state change coincides with `sun.sun` crossing that band's boundary (times and elevations from the recorder) |
-| B4 | No side effects | no `lock`/`ttlock` service calls and no automation errors around the reload |
-| B5 | Level changes at local midnight | not observable live (the next change at Hytta is months away); covered by D3. Report the calculated date of Hytta's next change as a follow-up check |
+| B4 | No side effects | no `lock`/`ttlock` service calls at boot and no automation errors since boot; the cabin automation back `on` (as in cabin acceptance A9b) |
+| B5 | Level changes at local midnight | not observable on the deploy day; covered by D3. **Follow-up live check 2026-11-26 00:00 Europe/Oslo**: `astronomical_dusk` → `polar_night` (and 2027-01-17 back), timestamps from the recorder |
 | B6 | Import via the My-HA button for `domain: template` | after the merge (needs the GitHub raw URL) |
 
-In late September the expected level at Hytta is `astronomical_dusk` anywhere in mainland Norway.
+At Hytta (≈ 70°N) the expected level until 2026-11-25 is `astronomical_dusk` (§2.3).
 
 ## 9. Decisions record
 
@@ -336,7 +354,7 @@ In late September the expected level at Hytta is `astronomical_dusk` anywhere in
 | D4 | **Shared bands** `day` > 0 ≥ `civil` ≥ −6 > `nautical` ≥ −12 > `astronomical` ≥ −18 > `night`, on values rounded to 2 decimals | `sun.sun`'s state uses > 0 (`sun/entity.py:165`); HA's phase code uses ≥ on lower bounds (`sun/entity.py:252-264`); rounding like `sun.sun` makes an exact −6.00 classify the same in both; fixes the original's 0.00 → `night` and its −6/−18 disagreements |
 | D5 | `period_of_day` keeps the six state names, `twilight`, the icon logic and the **instantaneous `dusk_dawn`** | The user's vocabulary; the user chose "Both" for `dusk_dawn` |
 | D6 | Both `dusk_dawn`s name the deepest dusk below the band; `false` becomes the string `none`; exact −6/−12/−18 move one band against the original | One attribute type for automations to compare; kept in step with `twilight` by D4. User approved |
-| D7 | **Horizon for `polar_night`/`midnight_sun` = refracted centre at 0°** (`sun.sun`'s state), not the almanac top edge (geometric −0.833°) | User's choice. Level ≥ 1 exactly when `sun.sun` never reports `above_horizon` and `period_of_day` never reports `day`. Cost: Bodø gets 13 polar-night days the almanac does not have; Tromsø's period is 26 Nov – 15 Jan against the published 27 Nov – 14 Jan (§2.3) |
+| D7 | **Horizon for `polar_night`/`midnight_sun` = refracted centre at 0°** (`sun.sun`'s state), not the almanac top edge (geometric −0.833°) | User's choice. Level ≥ 1 exactly when `sun.sun` never reports `above_horizon` and `period_of_day` never reports `day`. Cost: Bodø gets 13 polar-night days the almanac does not have; Tromsø's period is 26 Nov – 15 Jan against the published 27 Nov – 14 Jan (§2.4) |
 | D8 | Peak and low are **calculated** from date and location with astral's NOAA arithmetic plus astral's refraction | Known from 00:00, no gaps after restarts or a fresh install; probe: 0.01° and 0 class mismatches 2026–2028. Rejected: sampling `sun.sun` at noon (level late until noon, gaps), the Spencer series (0.44–0.65°, 3–11 mismatches a year), `sun.sun` event times (only civil dawn/dusk exposed, cannot separate nautical from astronomical) |
 | D9 | Day = **local calendar date**; peak at its solar noon; low = the **lower of the two solar midnights** around that noon | `midnight_sun` then means the sun stays up for the whole solar day around today's noon, and the dusk class is the darker of last night and tonight; independent of time-zone quirks |
 | D10 | Location from `zone.home`'s `latitude`/`longitude` | Same `hass.config` source as `sun.sun`, follows core-config updates (`zone/__init__.py:381-402`, `helpers/sun.py:32-33`) |
@@ -348,18 +366,17 @@ In late September the expected level at Hytta is `astronomical_dusk` anywhere in
 | D16 | Tests use **astral as the oracle**, not a second copy of the port | A copy would pass whatever the port got wrong; astral is what `sun.sun` uses, so agreement with astral is agreement with HA |
 | D17 | Template mutations live in a **separate** `scripts/mutation_check_templates.py` running only the template tests, plus one CI step; the cabin script is untouched | Running the whole cabin suite per template mutation is slow; the cabin script belongs to another feature and is not restructured for this one |
 | D18 | Template tests are `test_20_*`/`test_21_*`; `hass_config_dir` gains one additive copy step | Master uses `test_00`–`test_13`; the fixture change cannot alter what the cabin tests see |
-| D19 | Deploy with `template.reload`, no restart; B5 and B6 are checked outside the live run | A reload recreates the entities (a fresh calculation) without disturbing the cabin lock automation; the next level change is months away; the import needs the merged URL |
+| D19 | The **first** deploy restarts HA; later blueprint updates use `template.reload`. B5 is a follow-up on 2026-11-26, B6 after the merge | The template integration is not loaded on Hytta (§2.3), and a new top-level integration only loads at startup; the cabin automation has been through restarts before (cabin acceptance A9/A9b). The design conversation had assumed a reload, before the device was checked |
 | D20 | Hytta's latitude is recorded rounded to whole degrees only | The repository is public |
 | D21 | Sweep runtime budget 60 s, fallback to transition days ±3 plus weekly samples | `pytest-timeout` fails a test at 120 s |
+| D22 | On Hytta the entries go in a new `/config/templates.yaml` behind `template: !include templates.yaml` | Matches how `configuration.yaml` already includes `automations.yaml`, `scripts.yaml` and `scenes.yaml`; keeps the one-line change to `configuration.yaml` easy to back out |
 
-## 10. To verify on the device before deploying (read-only)
+## 10. To verify on the device
 
-- HA version is still 2026.8.3.
-- How `configuration.yaml` holds `template:` (inline, `!include`, packages).
-- No existing `sensor.daylight_level` or `sensor.period_of_day` (the new entity would become `_2`).
-- Whether a "platform template not supported" repair issue exists (the pasted configuration is on Hytta, broken).
-- Hytta's latitude, rounded (D20), and the calculated date of its next level change (B5).
-- The `sun` integration is loaded and `solar_elevation`'s registry state.
+Checked 2026-09-25, results in §2.3: version, how `template:` would be held (it is absent), free entity ids, template
+repair issues, latitude (rounded) and next level change, the `sun` entry and `solar_elevation`'s registry state.
+
+On the deploy day, repeat: the version is still 2026.8.3 and both entity ids are still free.
 
 ## 11. Limitations and future work
 
