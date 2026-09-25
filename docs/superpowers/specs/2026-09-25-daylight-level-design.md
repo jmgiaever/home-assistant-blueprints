@@ -186,8 +186,9 @@ days the level is ≥ 1; the only disagreement is a peak within about 0.001° of
 
 ### 4.4 Updates and restarts
 
-`daylight_level` is recalculated at 00:00:00 local, at HA start, after `template.reload`, and when `zone.home`'s
-latitude or longitude changes. After a restart it shows the restored value until the `start` trigger recalculates it
+`daylight_level` is recalculated every hour on the hour (so the new day lands at 00:00 local, or at 01:00 where a DST
+change skips midnight, D25), at HA start, after `template.reload`, and when `zone.home`'s latitude or longitude
+changes. After a restart it shows the restored value until the `start` trigger recalculates it
 (seconds). `period_of_day` re-renders on every `sun.sun` change.
 
 ### 4.5 Worked examples (astral 2.2, final rules)
@@ -262,8 +263,8 @@ itself is in the plan (prototyped against HA 2026.8.3 while the plan was written
 
 ```yaml
 triggers:
-  - trigger: time
-    at: "00:00:00"
+  - trigger: time_pattern     # every hour on the hour (D25)
+    minutes: 0
   - trigger: homeassistant
     event: start
   - trigger: event
@@ -323,19 +324,26 @@ guards all of them.
     reports no sunrise; if HA changes this, the test fails and §2.1, D23 and the README note are revisited.
   - **D6 restart:** with a stale restored state (`mock_restore_cache_with_extra_data`) and HA not yet running, the
     `start` trigger replaces it with today's value.
+  - Tests that depend on the midnight turn freeze the clock at their own date **before** setting up the templates;
+    otherwise the time trigger schedules from the harness's fixed 2026-09-23 and a later jump fires it late by luck.
+- `tests/test_23_daylight_level_edges.py` (the plan's Review Focus): a place west of Greenwich (Utqiaġvik, every day of
+  2026), every day of 2027 and the leap year 2028 at the nine places, a DST change that skips local midnight
+  (America/Santiago, 2026-09-06), the local date in a far-east time zone (McMurdo in Pacific/Auckland) and integer
+  coordinates.
 - `tests/test_21_period_of_day.py`, with a fake `sun.sun`:
   - **P1 table:** elevations {5, 0, −0.43, −0.44, −5.99, −6, −6.01, −11.99, −12, −12.01, −17.99, −18, −18.01, −30} ×
     `rising` {true, false} → exact state, `twilight`, `dusk_dawn`, icon; and a state change follows `sun.sun`.
   - **P2:** no `sun.sun`, no attributes, no `elevation`, no `rising` or a non-numeric elevation → `unavailable`, and no
     warning in the log.
 - **Mutations:** a separate `scripts/mutation_check_templates.py` with (file, name, anchor, replacement) entries that
-  runs only the three template test files; CI gets one more step. `scripts/mutation_check.py` is not touched (D17).
-  Each must turn at least one test red (all 16 killed in the prototype):
+  runs only the four template test files; CI gets one more step. `scripts/mutation_check.py` is not touched (D17).
+  Each must turn at least one test red (all 17 killed in the prototype):
   `daylight_level`: 1. drop the refraction term; 2. depth band `> -6` instead of `>= -6`; 3. drop the rounding;
   4. low from tonight's midnight only; 5. `lat - δ` instead of `lat + δ` for the midnights; 6. drop polar precedence;
-  7. UTC date instead of local; 8. drop the 00:00 trigger; 9. drop the start trigger; 10. drop the reload trigger;
-  11. drop the `zone.home` triggers; 12. sunrise at 0 instead of −0.833; 13. sunset at 0 instead of −0.833.
-  `period_of_day`: 14. swap `sunrise`/`sunset`; 15. drop the availability guard; 16. `day` above 0 instead of −0.44.
+  7. UTC date instead of local; 8. drop the hourly trigger; 9. a daily 00:00 trigger instead of the hourly one;
+  10. drop the start trigger; 11. drop the reload trigger; 12. drop the `zone.home` triggers; 13. sunrise at 0
+  instead of −0.833; 14. sunset at 0 instead of −0.833.
+  `period_of_day`: 15. swap `sunrise`/`sunset`; 16. drop the availability guard; 17. `day` above 0 instead of −0.44.
   Deliberately absent: dropping the equation-of-time correction (≤ 16 min shift of noon, ≈ 0.005°, below the
   rounding; it would only report a false survivor).
 
@@ -385,20 +393,21 @@ At Hytta (≈ 70°N) the expected level on the deploy day (late September to mid
 | D8 | Peak and low are **calculated** from date and location with astral's NOAA arithmetic plus astral's refraction | Known from 00:00, no gaps after restarts or a fresh install; probe: 0.01° and 0 class mismatches 2026–2028. Rejected: sampling `sun.sun` at noon (level late until noon, gaps), the Spencer series (0.44–0.65°, 3–11 mismatches a year), `sun.sun` event times (only civil dawn/dusk exposed, cannot separate nautical from astronomical) |
 | D9 | Day = **local calendar date**; peak at its solar noon; low = the **lower of the two solar midnights** around that noon | `midnight_sun` then means the sun stays up for the whole solar day around today's noon, and the dusk class is the darker of last night and tonight; independent of time-zone quirks |
 | D10 | Location from `zone.home`'s `latitude`/`longitude` | Same `hass.config` source as `sun.sun`, follows core-config updates (`zone/__init__.py:381-402`, `helpers/sun.py:32-33`) |
-| D11 | `daylight_level` is **trigger-based** (00:00:00 local, HA start, `event_template_reloaded`, `zone.home` latitude/longitude) with the formula once in `variables:`. Replaces "state-based, re-rendered each minute" from the design conversation | State-based variables render once at startup (`template_entity.py:488-495`), so a date-dependent value there would freeze; the alternative copies ≈15 lines into 7 templates. Cost: after a restart the restored value shows until `start` fires. User approved |
+| D11 | `daylight_level` is **trigger-based** (hourly on the hour per D25, HA start, `event_template_reloaded`, `zone.home` latitude/longitude) with the formula once in `variables:`. Replaces "state-based, re-rendered each minute" from the design conversation | State-based variables render once at startup (`template_entity.py:488-495`), so a date-dependent value there would freeze; the alternative copies ≈15 lines into 7 templates. Cost: after a restart the restored value shows until `start` fires. User approved |
 | D12 | `period_of_day` stays **state-based**, reading only `sun.sun`, with an `availability` guard | No time dependency of its own; the guard removes the startup error |
 | D13 | **No blueprint inputs** | The location is HA's own and the classes are fixed; an input can come when a need appears |
 | D14 | `homeassistant: min_version: 2026.8.0` | 2026.8.3 is the only version tested; lower it after testing an older core |
 | D15 | `elevation_on_earth` is dropped in favour of the sun integration's `solar_elevation` sensor; `time_date` stays in the user's configuration | The sensor exists, disabled by default (`sun/sensor.py:80-84`); `time_date` is not a template and still loads (`time_date/sensor.py:43`) |
 | D16 | Tests use **astral as the oracle**, not a second copy of the port | A copy would pass whatever the port got wrong; astral is what `sun.sun` uses, so agreement with astral is agreement with HA |
 | D17 | Template mutations live in a **separate** `scripts/mutation_check_templates.py` running only the template tests, plus one CI step; the cabin script is untouched | Running the whole cabin suite per template mutation is slow; the cabin script belongs to another feature and is not restructured for this one |
-| D18 | Template tests are `test_20_*`, `test_21_*`, `test_22_*` with helpers in `tests/template_helpers.py` and `tests/solar_oracle.py`; `hass_config_dir` gains one additive copy step | Master uses `test_00`–`test_13`; the fixture change cannot alter what the cabin tests see (the whole suite, cabin tests included, passed with it in the prototype: 257 tests) |
+| D18 | Template tests are `test_20_*` … `test_23_*` with helpers in `tests/template_helpers.py` and `tests/solar_oracle.py`; `hass_config_dir` gains one additive copy step | Master uses `test_00`–`test_13`; the fixture change cannot alter what the cabin tests see (the whole suite, cabin tests included, passed with it in the prototype: 257 tests) |
 | D19 | The **first** deploy restarts HA; later blueprint updates use `template.reload`. B5 is a follow-up on Hytta's first polar-night date, B6 after the merge | The template integration is not loaded on Hytta (§2.3), and a new top-level integration only loads at startup; the cabin automation has been through restarts before (cabin acceptance A9/A9b). The design conversation had assumed a reload, before the device was checked |
 | D20 | Hytta's latitude is recorded rounded to whole degrees only | The repository is public |
 | D21 | Sweep runtime budget 60 s per place, fallback to transition days ±3 plus weekly samples; measured 0.5–0.7 s per place in the prototype, so no fallback | `pytest-timeout` fails a test at 120 s; freezegun freezes `time.monotonic`, so the budget is enforced by pytest-timeout, not inside the test |
 | D22 | On Hytta the entries go in a new `/config/templates.yaml` behind `template: !include templates.yaml` | Matches how `configuration.yaml` already includes `automations.yaml`, `scripts.yaml` and `scenes.yaml`; keeps the one-line change to `configuration.yaml` easy to back out |
 | D23 | HA's own sunrise check (astral 2.2's first pass, §2.1) is **not** reproduced; a characterisation test pins the difference and the README tells users that HA's sunrise trigger does not fire on a few days the level calls lit | Reproducing it would copy a bug into the blueprint (Bodø would get 31 polar-night days that do not exist) and would drift the day HA fixes it; the test tells us when that happens |
-| D24 | Test hygiene: `unload_templates` after each `daylight_level` test (a `template.reload` with `template: []`), and `expected_lingering_timers` only on the one test that loads the real `sun` integration | The harness fails on lingering timers; the midnight trigger's timer is ours to remove, `sun.sun`'s poll timer is core's (§2.1) and cannot be removed by unloading |
+| D24 | Test hygiene: `unload_templates` after each `daylight_level` test (a `template.reload` with `template: []`), and `expected_lingering_timers` only on the one test that loads the real `sun` integration | The harness fails on lingering timers; the hourly trigger's timer is ours to remove, `sun.sun`'s poll timer is core's (§2.1) and cannot be removed by unloading |
+| D25 | The day turns on an **hourly** `time_pattern` trigger (`minutes: 0`), not a daily `time` trigger at 00:00. Amends D11 (2026-09-25, found while writing the plan) | Where a DST change skips local midnight (e.g. America/Santiago 2026-09-06, 00:00 → 01:00) a 00:00 trigger never fires, and the level would keep yesterday's value all day; the prototype showed exactly that (the daily variant fails only that test). Hourly costs 24 idempotent renders a day; an unchanged state writes nothing to the recorder |
 
 ## 10. To verify on the device
 
