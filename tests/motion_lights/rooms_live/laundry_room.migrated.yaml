@@ -1,0 +1,17 @@
+# Require: https://github.com/jmgiaever/home-assistant-blueprints/blob/master/automation/motion_detected_lights.yaml
+automation:
+  - id: 'laundry_room_motion_active_lights'
+    alias: 'Laundry room: Motion active lights'
+    use_blueprint:
+      path: motion_detected_lights.yaml
+      input:
+        trigger_sensors:
+          - binary_sensor.laundry_room_motion_sensor_motion_detection
+        synced_lights:
+          - light.laundry_room_ceiling_light
+        delay: 3
+        hold_before_dim: true
+        hold_conditions:
+          - condition: state
+            entity_id: input_boolean.housekeeping_mode
+            state: 'on'

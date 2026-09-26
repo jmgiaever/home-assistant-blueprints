@@ -1,0 +1,23 @@
+# Require: https://github.com/jmgiaever/home-assistant-blueprints/blob/master/automation/motion_detected_lights.yaml
+automation:
+  - id: 'living_room_motion_active_lights'
+    alias: 'Living room: Motion active lights'
+    use_blueprint:
+      path: motion_detected_lights.yaml
+      input:
+        trigger_sensors:
+          - binary_sensor.living_room_motion_sensor_motion_detection
+        synced_lights:
+          - light.living_room_chandelier_light
+        #illuminance_sensors:
+        #  - sensor.living_room_motion_sensor_illuminance
+        #illuminance_threshold: 10
+        delay: 15
+        hold_before_dim: true
+        hold_conditions:
+          - condition: state
+            entity_id: input_boolean.housekeeping_mode
+            state: 'on'
+          - condition: state
+            entity_id: binary_sensor.dining_room_motion_sensor_motion_detection
+            state: 'on'
