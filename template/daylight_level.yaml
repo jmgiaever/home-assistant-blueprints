@@ -1,0 +1,103 @@
+blueprint:
+  name: Daylight level
+  description: >-
+    How light or dark today is at Home Assistant's location, one value per local calendar day, calculated from the
+    date and `zone.home` (the location `sun.sun` uses). Works everywhere: polar night and midnight sun in the Arctic,
+    and how dark the night gets further south.
+
+    State (numeric `level` in brackets): `midnight_sun` (−4, the sun never sets), `no_dusk` (−3, twilight all
+    night), `civil_dusk` (−2), `nautical_dusk` (−1), `astronomical_dusk` (0, full night), `polar_night` (1, the sun
+    never rises), `civil_polar_night` (2), `nautical_polar_night` (3), `astronomical_polar_night` (4).
+
+    Attributes: `level`, `peak_elevation` and `low_elevation` (today's highest and lowest sun elevation, rounded to
+    2 decimals like `sun.sun`), `polar_night` (the polar class alone, `none` when the sun rises) and `dusk_dawn` (the
+    deepest dusk of the day: `astronomical`, `nautical`, `civil` or `none`).
+
+    The sun rises or sets by the almanac rule: its top edge at the horizon, a geometric centre elevation of −0.833°
+    (published polar-night and midnight-sun dates). Recalculated after a template reload.
+  domain: template
+  source_url: https://github.com/jmgiaever/home-assistant-blueprints/blob/master/template/daylight_level.yaml
+  author: jmgiaever
+  homeassistant:
+    min_version: 2026.8.0
+triggers:
+  - trigger: event
+    event_type: event_template_reloaded
+variables:
+  lat: "{{ state_attr('zone.home', 'latitude') }}"
+  lon: "{{ state_attr('zone.home', 'longitude') }}"
+  location_ok: "{{ lat is number and lon is number }}"
+  # Apparent (refracted) sun elevation at today's solar noon and at the solar midnights that start and end today's
+  # solar day, rounded to 2 decimals like sun.sun. NOAA arithmetic as in astral/sun.py (spec §6.1).
+  solar: >-
+    {%- if not location_ok -%}{{ {} }}{%- else -%}
+    {%- set day = now().strftime('%Y-%m-%d') -%}
+    {%- set noon0 = as_timestamp(day ~ 'T12:00:00+00:00') - 240 * lon -%}
+    {%- set midnight0 = as_timestamp(day ~ 'T00:00:00+00:00') - 240 * lon -%}
+    {%- set out = namespace(elevations=[], geometric=[]) -%}
+    {%- for t0 in [noon0, midnight0, midnight0 + 86400] -%}
+    {%- set s = namespace(t=t0, dec=0.0) -%}
+    {%- for step in ['eot', 'dec'] -%}
+    {%- set jc = (s.t / 86400 + 2440587.5 - 2451545.0) / 36525.0 -%}
+    {%- set l0 = (280.46646 + jc * (36000.76983 + 0.0003032 * jc)) % 360 -%}
+    {%- set m = 357.52911 + jc * (35999.05029 - 0.0001537 * jc) -%}
+    {%- set ecc = 0.016708634 - jc * (0.000042037 + 0.0000001267 * jc) -%}
+    {%- set mr = m * pi / 180 -%}
+    {%- set ceq = sin(mr) * (1.914602 - jc * (0.004817 + 0.000014 * jc)) + sin(2 * mr) * (0.019993 - 0.000101 * jc) + sin(3 * mr) * 0.000289 -%}
+    {%- set omega = (125.04 - 1934.136 * jc) * pi / 180 -%}
+    {%- set lam = (l0 + ceq - 0.00569 - 0.00478 * sin(omega)) * pi / 180 -%}
+    {%- set obl = (23 + (26 + (21.448 - jc * (46.815 + jc * (0.00059 - jc * 0.001813))) / 60) / 60 + 0.00256 * cos(omega)) * pi / 180 -%}
+    {%- if step == 'eot' -%}
+    {%- set y = tan(obl / 2) ** 2 -%}
+    {%- set l0r = l0 * pi / 180 -%}
+    {%- set eot = 4 * (y * sin(2 * l0r) - 2 * ecc * sin(mr) + 4 * ecc * y * sin(mr) * cos(2 * l0r) - 0.5 * y * y * sin(4 * l0r) - 1.25 * ecc * ecc * sin(2 * mr)) * 180 / pi -%}
+    {%- set s.t = t0 - 60 * eot -%}
+    {%- else -%}
+    {%- set s.dec = asin(sin(obl) * sin(lam)) * 180 / pi -%}
+    {%- endif -%}
+    {%- endfor -%}
+    {%- set h = 90 - (lat - s.dec) | abs if t0 == noon0 else (lat + s.dec) | abs - 90 -%}
+    {%- set hr = h * pi / 180 -%}
+    {%- if h >= 85 -%}{%- set r = 0 -%}
+    {%- elif h > 5 -%}{%- set r = (58.1 / tan(hr) - 0.07 / tan(hr) ** 3 + 0.000086 / tan(hr) ** 5) / 3600 -%}
+    {%- elif h > -0.575 -%}{%- set r = (1735 + h * (-518.2 + h * (103.4 + h * (-12.79 + h * 0.711)))) / 3600 -%}
+    {%- else -%}{%- set r = -20.774 / tan(hr) / 3600 -%}
+    {%- endif -%}
+    {%- set out.geometric = out.geometric + [h] -%}
+    {%- set out.elevations = out.elevations + [(h + r) | round(2)] -%}
+    {%- endfor -%}
+    {{ {'peak': out.elevations[0], 'low': [out.elevations[1], out.elevations[2]] | min,
+        'rises': out.geometric[0] > -0.833, 'sets': [out.geometric[1], out.geometric[2]] | min <= -0.833} }}
+    {%- endif -%}
+  # Depth bands on the refracted values (spec §4.1): civil >= -6 > nautical >= -12 > astronomical >= -18 > night
+  peak_band: >-
+    {%- set e = solar.peak | default(0) -%}
+    {{ 'civil' if e >= -6 else 'nautical' if e >= -12 else 'astronomical' if e >= -18 else 'night' }}
+  low_band: >-
+    {%- set e = solar.low | default(0) -%}
+    {{ 'civil' if e >= -6 else 'nautical' if e >= -12 else 'astronomical' if e >= -18 else 'night' }}
+  state_name: >-
+    {%- if not solar.rises | default(true) -%}
+    {{ {'civil': 'polar_night', 'nautical': 'civil_polar_night', 'astronomical': 'nautical_polar_night', 'night': 'astronomical_polar_night'}[peak_band] }}
+    {%- elif not solar.sets | default(true) -%}midnight_sun
+    {%- else -%}
+    {{ {'civil': 'no_dusk', 'nautical': 'civil_dusk', 'astronomical': 'nautical_dusk', 'night': 'astronomical_dusk'}[low_band] }}
+    {%- endif -%}
+  level: >-
+    {{ {'midnight_sun': -4, 'no_dusk': -3, 'civil_dusk': -2, 'nautical_dusk': -1, 'astronomical_dusk': 0,
+        'polar_night': 1, 'civil_polar_night': 2, 'nautical_polar_night': 3, 'astronomical_polar_night': 4}[state_name] }}
+sensor:
+  availability: "{{ location_ok }}"
+  state: "{{ state_name }}"
+  icon: >-
+    {%- if level == -4 -%}mdi:weather-sunny
+    {%- elif level < 0 -%}mdi:weather-sunset
+    {%- elif level == 0 -%}mdi:theme-light-dark
+    {%- else -%}mdi:weather-night
+    {%- endif -%}
+  attributes:
+    level: "{{ level }}"
+    peak_elevation: "{{ solar.peak }}"
+    low_elevation: "{{ solar.low }}"
+    polar_night: "{{ 'none' if solar.rises else state_name }}"
+    dusk_dawn: "{{ {'night': 'astronomical', 'astronomical': 'nautical', 'nautical': 'civil'}.get(low_band, 'none') }}"
