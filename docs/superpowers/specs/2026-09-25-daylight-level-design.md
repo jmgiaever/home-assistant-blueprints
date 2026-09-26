@@ -45,6 +45,7 @@ four depths of polar night. The level is for **new automations**; nothing reads 
 | Phase bounds | `components/sun/entity.py:252-264`: HA's own phase code uses `>=` on each lower bound (civil −6, nautical −12) |
 | Location | `helpers/sun.py:32-33`: `sun.sun` uses `hass.config.latitude/longitude`; `components/zone/__init__.py:393-402` builds `zone.home` from the same values and `:381-385` updates it on a core-config change |
 | Built-in elevation sensor | `components/sun/sensor.py:80-84`: `solar_elevation` sensor exists, disabled by default |
+| `sun.sun` does not record `elevation`, `rising`, `next_noon` | `components/sun/entity.py:93-105`: `_unrecorded_attributes` lists `azimuth`, `elevation`, `rising`, `next_dawn`, `next_dusk`, `next_midnight`, `next_noon`, `next_rising`, `next_setting`. Found by the whole-branch review 2026-09-27: a recorder query against `sun.sun`'s attributes for B2/B3 raises `KeyError`; `sensor.sun_solar_elevation`'s **state** (not an attribute) is recorded normally — it is a plain `SensorEntity` with no such override (`components/sun/sensor.py:80-90`), `entity_registry_enabled_default=False`, 2-decimal degrees from the same `round(...)` as `sun.sun`'s elevation (`components/sun/entity.py:290-297`) |
 | Template maths | `helpers/template/extensions/math.py:32-50`: `pi`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `log` |
 | `time_date` YAML | `components/time_date/sensor.py:43`: `async_setup_platform` still loads the YAML platform |
 
@@ -366,10 +367,17 @@ Over the SSH master `~/.ssh/cm/lav918` (one YubiKey touch to open). Config in th
 2. Copy both blueprints to `/config/blueprints/template/jmgiaever/`.
 3. Create `/config/templates.yaml` with the two `use_blueprint` entries (§5) and add `template: !include
    templates.yaml` to `configuration.yaml`, the same pattern as `automation:`/`script:`/`scene:` (D22).
-4. `check_config`, then, with the user's go-ahead, **restart** (`docker restart -t 60 homeassistant`, as in the
-   cabin deploys): the template integration is not loaded yet, so there is no `template.reload` (§2.3, D19). On
-   first load HA also populates `blueprints/template/` with core's example blueprint; that is expected.
-5. With the user's confirmation, enable `sensor.sun_solar_elevation`.
+4. `check_config`.
+5. With the user's confirmation, enable `sensor.sun_solar_elevation` in the UI (Settings → Devices & services →
+   Entities → `sensor.sun_solar_elevation` → Enable). It is part of the already-loaded `sun` integration (§2.3), so
+   this does not depend on the template deploy; doing it **before** the restart means the one restart below brings
+   both the new template entities and the newly-enabled sensor online together, and B2/B3 (below) can use the first
+   full day of its recorded states (found by the whole-branch review 2026-09-27: `sun.sun`'s `elevation` attribute is
+   never recorded, §2.1, so B2/B3 must read this sensor's states instead, and enabling it only after the restart, as
+   the original plan had it, would have left the deploy day's noon and the midnight before it unrecorded).
+6. With the user's go-ahead, **restart** (`docker restart -t 60 homeassistant`, as in the cabin deploys): the
+   template integration is not loaded yet, so there is no `template.reload` (§2.3, D19). On first load HA also
+   populates `blueprints/template/` with core's example blueprint; that is expected.
 
 Later updates of the blueprints use `template.reload`.
 
@@ -378,13 +386,18 @@ Later updates of the blueprints use `template.reload`.
 | # | Check | Pass when |
 |---|---|---|
 | B1 | Both entities after the restart | present, states in the allowed sets, `daylight_level` = `astronomical_dusk` with a value rendered by the `start` trigger (not restored: there is nothing to restore on first load), no template errors in the log since boot |
-| B2 | `peak_elevation` vs `sun.sun` | within 0.05° of the highest recorded `sun.sun` elevation within ±10 min of that day's `next_noon`; the same for `low_elevation` around solar midnight |
-| B3 | `period_of_day` over one evening | every state change coincides with `sun.sun` crossing that band's boundary (times and elevations from the recorder) |
+| B2 | `peak_elevation`/`low_elevation` vs `sensor.sun_solar_elevation` | measured on **D+1**, the first full day after enabling the sensor (§8 step 5): `peak_elevation` within 0.05° of the highest `sensor.sun_solar_elevation` state within ±10 min of D+1's solar noon; `low_elevation` within 0.05° of the lowest state in the window spanning the midnight before that noon and the midnight after (`sun.sun`'s `elevation`, `rising` and `next_noon` attributes are never recorded, `components/sun/entity.py:93-105`, §2.1 — B2/B3 must read `sensor.sun_solar_elevation`'s **states**, recorded on every update as 2-decimal numbers, not `sun.sun`'s attributes) |
+| B3 | `period_of_day` over D+1 | every `period_of_day` state change coincides with the last two `sensor.sun_solar_elevation` states straddling that band's edge (−0.44° day/civil, −6° civil/nautical, −18° nautical/astronomical), read from the recorder |
 | B4 | No side effects | no `lock`/`ttlock` service calls at boot and no automation errors since boot; the cabin automation back `on` (as in cabin acceptance A9b) |
 | B5 | Level changes at local midnight | not observable on the deploy day; covered by D3. **Follow-up live check at 00:00 Europe/Oslo on Hytta's first polar-night date** (recomputed on the device before deploying, §10; late November): `astronomical_dusk` → `polar_night`, and back in mid-January; timestamps from the recorder |
 | B6 | Import via the My-HA button for `domain: template` | after the merge (needs the GitHub raw URL) |
 
 At Hytta (≈ 70°N) the expected level on the deploy day (late September to mid-November) is `astronomical_dusk`.
+
+B2/B3's recorder queries (`states` joined to `states_meta`, filtering `sensor.sun_solar_elevation`'s `state` column as
+a float and skipping `unknown`/`unavailable`) were written against HA 2026.8's recorder schema and have not yet been
+run on the device; they are to be verified there, and if a query needs fixing that is said in the acceptance report
+(plan Task 8).
 
 ## 9. Decisions record
 

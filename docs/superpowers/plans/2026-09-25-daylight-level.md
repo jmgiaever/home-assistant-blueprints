@@ -1571,7 +1571,21 @@ $CAB "sudo docker exec homeassistant python3 -m homeassistant --script check_con
 ```
 Expected: the last line of `configuration.yaml` is `template: !include templates.yaml`; `check_config` ends with `Successful config (partial)` and names no template or blueprint error. On an error: restore the backup (`sudo cp configuration.yaml.bak-… configuration.yaml`), delete `templates.yaml`, and stop.
 
-- [ ] **Step 5: Restart — only after the user says go**
+- [ ] **Step 5: Enable the elevation sensor (user's confirmation) — before the restart**
+
+Reviewer finding (F1, whole-branch review 2026-09-27): `sun.sun` never records its `elevation`, `rising` or
+`next_noon` attributes (`_unrecorded_attributes`, `homeassistant/components/sun/entity.py:93-105`), so a recorder
+query against them for B2/B3 raises `KeyError` and they cannot be measured that way at all. B2/B3 must instead read
+`sensor.sun_solar_elevation`'s **state** (a plain, recorded `SensorEntity`, not one of `sun.sun`'s attributes). That
+sensor is part of the already-loaded `sun` integration (§2.3) and enabling it does not depend on the template
+deploy, so do it **now**, before the restart below: the one restart then brings both the new template entities and
+the newly-enabled sensor online together, and its first full recorded day is D+1 (tomorrow) rather than the day
+after that.
+
+Ask the user to enable it in the UI (Settings → Devices & services → Entities → `sensor.sun_solar_elevation` →
+Enable), then re-run the registry line of Step 2. Expected: `disabled_by` is `None`.
+
+- [ ] **Step 6: Restart — only after the user says go**
 
 Ask: "Ready to restart Home Assistant at Hytta (docker restart -t 60, about a minute; the cabin lock automation has restarted like this before)?" On yes:
 ```bash
@@ -1579,7 +1593,7 @@ $CAB "date -Is; sudo docker restart -t 60 homeassistant; date -Is"
 ```
 (Always `-t 60`: the default 10 s stop timeout kills HA before its final restore-state dump — cabin acceptance A5/A5b.)
 
-- [ ] **Step 6: Acceptance B1, B4 (about two minutes after the restart)**
+- [ ] **Step 7: Acceptance B1, B4 (about two minutes after the restart)**
 
 ```bash
 $CAB "sudo docker exec -i homeassistant python3 -" <<'EOF'
@@ -1597,38 +1611,77 @@ $CAB "sudo grep -iE 'template|daylight|period_of_day|blueprint' $C/home-assistan
 ```
 Pass B1: `sensor.daylight_level` = `astronomical_dusk` with `level` 0 and both elevations; `sensor.period_of_day` in its allowed set; no template/blueprint error or warning lines. Pass B4: `automation.hytta_auto_lock_policy` `on`; no `lock.joachim_cabin` state change at the restart that the user did not cause.
 
-- [ ] **Step 7: Enable the elevation sensor (user's confirmation)**
+**If B1 fails after the restart, back out at once** (this also covers F5, "no back-out after the restart"):
+```bash
+$CAB "sudo cp $C/configuration.yaml.bak-<stamp> $C/configuration.yaml"
+$CAB "sudo rm $C/templates.yaml"
+$CAB "sudo docker restart -t 60 homeassistant"
+```
+(`<stamp>` is the timestamp Step 3's backup was written with.) Then tell the user and stop; do not proceed to Step 8.
 
-Ask the user to enable it in the UI (Settings → Devices & services → Entities → `sensor.sun_solar_elevation` → Enable), then re-run the registry line of Step 2. Expected: `disabled_by` is `None`.
+- [ ] **Step 8: B2 and B3 (after 03:00 local on D+2, measuring D+1 — the first full recorded day)**
 
-- [ ] **Step 8: B2 and B3 (the next morning, after 03:00 local, for the deploy day D)**
+D+1 is the day after the deploy day D (Step 6's restart); it is the first day for which `sensor.sun_solar_elevation`
+has a full day of recorded states (enabled in Step 5, before the restart). The query below computes D+1's solar noon
+and the two solar midnights around it with astral (already available in the HA container, as in Step 2's
+`hytta_dates.py`), then reads `sensor.sun_solar_elevation`'s recorded **states** (not `sun.sun`'s unrecorded
+attributes, F1) around those instants. Read-only (`mode=ro`).
 
 ```bash
 $CAB "sudo docker exec -i homeassistant python3 - D=YYYY-MM-DD" <<'EOF'
 import datetime as dt, json, sqlite3, sys, zoneinfo
-D = dt.date.fromisoformat(sys.argv[1].split("=")[1]); tz = zoneinfo.ZoneInfo("Europe/Oslo")
-ts = lambda d, h: dt.datetime(d.year, d.month, d.day, h, tzinfo=tz).timestamp()
+from astral import Observer
+from astral.sun import midnight, noon
+
+deploy_day = dt.date.fromisoformat(sys.argv[1].split("=")[1])
+D = deploy_day + dt.timedelta(days=1)   # the first full day after enabling sensor.sun_solar_elevation (spec §8)
+cfg = json.load(open("/config/.storage/core.config"))["data"]
+tz = zoneinfo.ZoneInfo(cfg["time_zone"])
+o = Observer(cfg["latitude"], cfg["longitude"])
+day0 = dt.datetime(D.year, D.month, D.day, tzinfo=tz)
+
 db = sqlite3.connect("file:/config/home-assistant_v2.db?mode=ro", uri=True)
-q = """select s.state, a.shared_attrs, s.last_updated_ts from states s join states_meta m on s.metadata_id = m.metadata_id
+q_state = """select s.state, s.last_updated_ts from states s join states_meta m on s.metadata_id = m.metadata_id
+             where m.entity_id = ? and s.last_updated_ts between ? and ? order by s.last_updated_ts"""
+
+def elevations(t0, t1):
+    rows = db.execute(q_state, ("sensor.sun_solar_elevation", t0.timestamp(), t1.timestamp())).fetchall()
+    return [(t, float(v)) for v, t in rows if v not in ("unknown", "unavailable")]
+
+solar_noon = noon(o, D)
+solar_midnights = [midnight(o, D), midnight(o, D + dt.timedelta(days=1))]
+near_noon = elevations(solar_noon - dt.timedelta(minutes=10), solar_noon + dt.timedelta(minutes=10))
+near_midnight = [e for m in solar_midnights for e in elevations(m - dt.timedelta(minutes=10), m + dt.timedelta(minutes=10))]
+
+lvl_rows = db.execute(
+    """select a.shared_attrs from states s join states_meta m on s.metadata_id = m.metadata_id
        left join state_attributes a on s.attributes_id = a.attributes_id
-       where m.entity_id = ? and s.last_updated_ts between ? and ? order by s.last_updated_ts"""
-sun = [(t, json.loads(a)) for _, a, t in db.execute(q, ("sun.sun", ts(D, 0) - 12 * 3600, ts(D, 0) + 36 * 3600)) if a]
-lvl = [json.loads(a) for _, a, _t in db.execute(q, ("sensor.daylight_level", ts(D, 0), ts(D, 0) + 86400)) if a][-1]
-day = [x["elevation"] for t, x in sun if ts(D, 0) <= t < ts(D, 0) + 86400]
-print("B2 peak", lvl["peak_elevation"], "recorded max", max(day), "diff", round(abs(lvl["peak_elevation"] - max(day)), 3))
-print("B2 low ", lvl["low_elevation"], "recorded min", min(x["elevation"] for _, x in sun),
-      "diff", round(abs(lvl["low_elevation"] - min(x["elevation"] for _, x in sun)), 3))
+       where m.entity_id = 'sensor.daylight_level' and s.last_updated_ts between ? and ? order by s.last_updated_ts""",
+    (day0.timestamp(), (day0 + dt.timedelta(days=1)).timestamp()),
+).fetchall()
+lvl = json.loads(lvl_rows[-1][0])
+peak_max = max(v for _, v in near_noon)
+low_min = min(v for _, v in near_midnight)
+print("B2 peak", lvl["peak_elevation"], "recorded max (+-10min of solar noon)", peak_max,
+      "diff", round(abs(lvl["peak_elevation"] - peak_max), 3))
+print("B2 low ", lvl["low_elevation"], "recorded min (+-10min of solar midnight)", low_min,
+      "diff", round(abs(lvl["low_elevation"] - low_min), 3))
+
 def band(e):
     e = round(e, 2)
     return "day" if e > -0.44 else "civil" if e >= -6 else "nautical" if e >= -12 else "astronomical" if e >= -18 else "night"
-per = list(db.execute(q, ("sensor.period_of_day", ts(D, 12), ts(D, 0) + 86400)))
-for (s0, _, t0), (s1, _, t1) in zip(per, per[1:]):
-    before = [x for t, x in sun if t <= t1][-2:]   # the sun.sun update that caused the change, and the one before
+
+whole_day = elevations(day0, day0 + dt.timedelta(days=1))
+per = db.execute(q_state, ("sensor.period_of_day", day0.timestamp(), (day0 + dt.timedelta(days=1)).timestamp())).fetchall()
+for (s0, t0), (s1, t1) in zip(per, per[1:]):
+    before = [v for t, v in whole_day if t <= t1][-2:]   # the elevation states straddling the change
     print("B3", dt.datetime.fromtimestamp(t1, tz).strftime("%H:%M:%S"), s0, "->", s1,
-          [(x["elevation"], band(x["elevation"])) for x in before])
+          [(v, band(v)) for v in before])
 EOF
 ```
-Pass B2: both diffs ≤ 0.05. Pass B3: at every `period_of_day` change the last two `sun.sun` elevations straddle that band's edge (−0.44, −6, −18). These recorder queries were written against HA 2026.8's schema (`states`, `states_meta`, `state_attributes`) but not yet run on the device; if one fails, fix the query, and say so in the report.
+(`D=YYYY-MM-DD` is the **deploy day** D; the script itself adds one day to measure D+1.)
+
+Pass B2: both diffs ≤ 0.05. Pass B3: at every `period_of_day` change the last two `sensor.sun_solar_elevation` states straddle that band's edge (−0.44, −6, −18). These recorder queries were written against HA 2026.8's schema (`states`, `states_meta`, `state_attributes`) but not yet run on the device; if one fails, fix the query, and say so in the report.
 
 - [ ] **Step 9: Write the acceptance report and commit**
 
