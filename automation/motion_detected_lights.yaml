@@ -103,6 +103,12 @@ triggers:
     entity_id: !input trigger_sensors
     to: "on"
     id: motion
+  - trigger: homeassistant
+    event: start
+    id: start
+  - trigger: event
+    event_type: automation_reloaded
+    id: reloaded
 
 variables:
   sensors: !input trigger_sensors
@@ -147,6 +153,11 @@ actions:
               - action: light.turn_on
                 target:
                   entity_id: "{{ lights }}"
+    else:
+      - alias: "Recovery: no light on"
+        if: "{{ lights | select('is_state', 'on') | list | count == 0 }}"
+        then:
+          - stop: "No light on"
 
   - alias: "Cycle"
     repeat:
