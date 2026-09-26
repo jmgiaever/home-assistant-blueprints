@@ -126,6 +126,15 @@ actions:
       - alias: "Entry: dark room"
         if: "{{ lights | select('is_state', 'on') | list | count == 0 }}"
         then:
+          - variables:
+              lux_values: >-
+                {{ expand(lux_sensors) | map(attribute='state') | select('is_number') | map('float') | list }}
+          - alias: "Entry: bright enough"
+            if: >-
+              {{ lux_threshold | float(-1) != -1 and lux_values | count > 0
+                 and (lux_values | sum / lux_values | count) > lux_threshold | float }}
+            then:
+              - stop: "Bright enough"
           - alias: "Entry: restore memory or all on"
             if: >-
               {% set saved = state_attr(memory, 'entity_id') | default([], true) %}
