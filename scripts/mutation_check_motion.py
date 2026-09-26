@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Mutation check for automation/motion_detected_lights.yaml (spec §7).
 
-Each mutation is (name, anchor, replacement). The anchor must occur exactly once in the blueprint. The
+Each mutation is (name, anchor, replacement); anchor and replacement may also be tuples of the same length,
+applied simultaneously (so two anchors can swap). Every anchor must occur exactly once in the blueprint. The
 mutated blueprint is written to a temp copy of the repo and tests/motion_lights must go red. A suite run
 that exceeds TIMEOUT counts as red: a mutation that makes the cycle spin may hang it.
 """
@@ -18,7 +19,9 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 BLUEPRINT = REPO / "automation" / "motion_detected_lights.yaml"
 TIMEOUT = 300
 
-MUTATIONS: list[tuple[str, str, str]] = [
+Anchor = str | tuple[str, ...]
+
+MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
     ("dim lights without a brightness (drop the numeric-brightness filter)",
      " if s.attributes.brightness is defined and s.attributes.brightness is number %}",
      " if s.attributes.brightness is defined %}"),
@@ -40,6 +43,9 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("never hold dimmed",
      "if: \"{{ not (hold_before_dim | bool(true)) }}\"",
      "if: \"{{ false }}\""),
+    ("swap the two hold positions",
+     ("if: \"{{ hold_before_dim | bool(true) }}\"", "if: \"{{ not (hold_before_dim | bool(true)) }}\""),
+     ("if: \"{{ not (hold_before_dim | bool(true)) }}\"", "if: \"{{ hold_before_dim | bool(true) }}\"")),
     ("restore the memory on motion before the dim",
      "        - alias: \"Pre-dim: motion?\"\n"
      "          if: \"{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}\"\n"
@@ -100,6 +106,22 @@ MUTATIONS: list[tuple[str, str, str]] = [
 ]
 
 
+def pairs_of(anchor: Anchor, replacement: Anchor) -> tuple[tuple[str, str], ...]:
+    if isinstance(anchor, tuple) and isinstance(replacement, tuple):
+        return tuple(zip(anchor, replacement, strict=True))
+    assert isinstance(anchor, str) and isinstance(replacement, str)
+    return ((anchor, replacement),)
+
+
+def mutate(text: str, pairs: tuple[tuple[str, str], ...]) -> str:
+    """Replace every anchor at once (through placeholders), so two anchors can trade places."""
+    for i, (anchor, _) in enumerate(pairs):
+        text = text.replace(anchor, f"\0{i}\0")
+    for i, (_, replacement) in enumerate(pairs):
+        text = text.replace(f"\0{i}\0", replacement)
+    return text
+
+
 def run_suite(repo_copy: pathlib.Path) -> str:
     try:
         rc = subprocess.run(
@@ -122,11 +144,12 @@ def main() -> int:
             print("the unmutated suite is not green; fix it before checking mutations")
             return 1
         for name, anchor, replacement in MUTATIONS:
-            count = original.count(anchor)
-            if count != 1:
-                problems.append(f"ANCHOR   {name}: found {count} times, expected once (list drifted)")
+            pairs = pairs_of(anchor, replacement)
+            counts = [original.count(a) for a, _ in pairs]
+            if any(count != 1 for count in counts):
+                problems.append(f"ANCHOR   {name}: found {counts} times, expected once each (list drifted)")
                 continue
-            target.write_text(original.replace(anchor, replacement))
+            target.write_text(mutate(original, pairs))
             status = run_suite(copy)
             print(f"{status:17s} {name}")
             if status == "SURVIVED":
