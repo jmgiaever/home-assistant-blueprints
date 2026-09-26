@@ -30,7 +30,7 @@ Live room configurations (inputs as written today):
 | Inner living room | `inner_living_room_motion_sensor_motion_detection` | `inner_living_room_chandelier_light` | housekeeping off; reciprocal living-room wait commented out | `[]` (acts as false) | 1 |
 | Living room | `living_room_motion_sensor_motion_detection` | `living_room_chandelier_light`, `living_room_piano_light` | housekeeping off (`after_wait_actions`); inner room `current == 0` (placed in `wait_actions_before_dim`) | an action list (both waits dead, F11) | 15 |
 | Laundry room | `laundry_room_motion_sensor_motion_detection` | `laundry_room_ceiling_light` | housekeeping off | default (true) | 3 |
-| Master bathroom | `master_bathroom_motion_sensor_motion_detection` | `master_bathroom_ceiling_light` | housekeeping off; `humidity_change < 0` when available; speaker stops playing | default (true) | not yet read (file truncated at the speaker wait, §8 step 1) |
+| Master bathroom | `master_bathroom_motion_sensor_motion_detection` | `master_bathroom_ceiling_light` | housekeeping off; `humidity_change < 0` when available; speaker stops playing | default (true) | none: default 3 (the full 66-line, 2880-byte file was read on 2026-09-26; it ends at the speaker wait) |
 | Kitchen | `kitchen_motion_sensor_motion_detection` | `kitchen_counter_light`, `kitchen_dining_table_light`, `kitchen_stairway_light` | housekeeping off | `false` | 15 |
 | Entrance - Hall | `entrance_motion_sensor_motion_detection`, `entrance_door_sensor_window_door_is_open` | `entrance_ceiling_light` | housekeeping off | `[]` (acts as false) | 1 |
 
@@ -85,8 +85,9 @@ itself.
 ### 4.2 One run
 
 ```
-ENTRY   motion:  no synced light on → lux check (§4.4) → restore memory, or all synced lights on if there is
-                 no memory or it holds a light that is not in synced_lights (D24)
+ENTRY   motion:  no synced light on → lux check (§4.4) → restore memory, or all synced lights on at full
+                 brightness (D28) if there is no memory, if it holds a light that is not in synced_lights
+                 (D24), or if none of its lights has a value (D29)
                  any synced light on → leave them exactly as they are
         start/reloaded: no synced light on → stop;  some on → straight to the cycle
 
@@ -97,7 +98,7 @@ CYCLE   (repeat; going round again needs a real motion event)
   d. no synced light on (switched off by hand) → END, memory untouched
   e. snapshot the synced lights that are on → memory scene
   f. remember each on-light's brightness, then dim it to max(1, round(brightness × dim_percentage));
-     skipped when dim_percentage is 0 or 1
+     skipped when dim_percentage is 0 or 1; then, if a trigger sensor is already on, undo at once (D27)
   g. hold   [if not hold_before_dim], lights dimmed                 → motion? undo, next pass
   h. dimmed: wait ⅓·delay for motion                                → motion? undo, next pass
   i. turn off the synced lights that are on → END
@@ -193,6 +194,10 @@ Memory scene: `scene.motion_lights_<automation object_id>` (e.g. `scene.motion_l
   `UndefinedError`, which aborts the run and leaves the lights on (found by the planning spike, 2026-09-25).
 - An empty `scene.create` snapshot only logs "Empty scenes are not allowed" and keeps the old scene
   (`components/homeassistant/scene.py:257`).
+- The migration script (`scripts/migrate_motion_rooms.py`) parses the source file as well as its result and requires
+  the result's inputs to equal the source's minus the removed ones plus the room's values, otherwise it refuses the
+  room; it writes nothing unless every room succeeds (final review I5/M3). A comment at the inputs' own indent
+  inside a removed block would otherwise have glued the rest of that block to the previous input.
 - The pre-dim brightness is kept in one run variable, a dict `{entity_id: brightness}` built in a single template
   pass (`dict(ns.levels, **{...})` in a `namespace` loop). Two parallel lists were tried first and failed: `expand()`
   does not return entities in a stable order across calls, so an index lookup paired the wrong light with the wrong
@@ -233,8 +238,8 @@ Memory scene: `scene.motion_lights_<automation object_id>` (e.g. `scene.motion_l
 
 Deploy after the branch is merged, over `home-assistant.kgv14.dev`, in `/var/snap/home-assistant-snap/current`.
 
-1. Read the full `setup/public/Master bathroom/master_bathroom_lights.yaml` and fix its `delay` and speaker mapping
-   in the migration below.
+1. Done 2026-09-26: the full `setup/public/Master bathroom/master_bathroom_lights.yaml` was read; it has no
+   `delay` (default 3) and its speaker wait maps to the `playing` hold (V4 still to confirm on the device).
 2. Ask before the first `sudo`. Back up, with a timestamp, the blueprint and the seven room files.
 3. Write the new blueprint and the migrated room files:
 
@@ -245,14 +250,19 @@ Deploy after the branch is merged, over `home-assistant.kgv14.dev`, in `/var/sna
    | Dining room (was Inner living room, D25) | housekeeping `on`; `binary_sensor.living_room_motion_sensor_motion_detection` `on` | false | id `dining_room_motion_active_lights`, the dining-room chandelier and motion sensor |
    | Entrance - Hall | housekeeping `on` | false | unchanged |
    | Living room | housekeeping `on`; `binary_sensor.dining_room_motion_sensor_motion_detection` `on` | true | the piano light (gone) dropped |
-   | Master bathroom | housekeeping `on`; `sensor.master_bathroom_motion_sensor_humidity` > 60 (V6); `media_player.master_bathroom_speaker` `playing` | true | light renamed to `…_ceiling_lights`; `delay` 5 unchanged |
+   | Master bathroom | housekeeping `on`; `sensor.master_bathroom_motion_sensor_humidity` > 60 (V6); `media_player.master_bathroom_speaker` `playing` | true | light renamed to `…_ceiling_lights`; no `delay` in the live file (default 3), unchanged |
 
    `after_wait_actions` and `wait_actions_before_dim` are removed from every file; every other line, comments
    included, stays. The automations stay `off`. The source of truth is `tests/motion_lights/rooms.yaml`, applied by
    `scripts/migrate_motion_rooms.py`, which was dry-run on the live files (fetched read-only) during planning.
 4. Check the config (the snap's `check_config` or the REST API; settled at deploy) before reloading. On any failure:
    restore the backups, reload, stop and report.
-5. Reload automations.
+5. Reload automations. The renamed Dining room automation is a new entity with no saved state, so HA starts it
+   **enabled**: switch it off at once, remove the orphaned registry entry for
+   `automation.inner_living_room_motion_active_lights`, and check the config for references to the old id
+   (final review I3). The apply script keeps each file's owner and mode and prints the backup path before it
+   extracts; the migration writes nothing unless every room succeeds, and the live files are compared byte for
+   byte with `tests/motion_lights/rooms_live/<key>.yaml` before anything is written (I3, M3, M4).
 6. Acceptance on a room Joachim picks (Hallway suggested), with `delay` 1 min and `max_hold` 2 min temporarily,
    timestamps from the logbook and traces: A1 motion into a dark room → on: latency. A2 dim ≈ 40 s and off ≈ 60 s
    after the sensors clear. A3 adjust, leave, return → restored. A4 motion during the dim → restored. A5 hand-off while
@@ -286,6 +296,9 @@ Deploy after the branch is merged, over `home-assistant.kgv14.dev`, in `/var/sna
 | D18 | The seven configs are migrated at deploy, in the same reload as the blueprint; input names stay where the meaning is unchanged | All seven are the owner's YAML packages; one atomic swap; they are all off, so nothing changes in the house until a room is switched on |
 | D19 | Inner living room and Entrance hold dimmed; the living rooms hold on each other's motion; the bathroom holds while housekeeping is on, the speaker plays, or (amended by D25) the raw humidity is above 60 % | User choices 2026-09-25. The original "humidity_change > 0" (rising = the shower is running) cannot be used: that sensor no longer exists (§2) |
 | D26 | The undo of the dim is per light: the brightness of every light the dim changes is remembered in a run variable; on motion each of those lights that is still on gets it back; the memory scene is not used for the undo | Task 3 review, 2026-09-26: restoring the whole memory scene turned a light switched off by hand during the dim back on whenever another light was still on, against D6. Per-light undo also frees the undo from the memory scene, so a failed `scene.create` or a stale scene can no longer mis-restore. Cost: two more steps in the cycle |
+| D27 | Right after the dim, a trigger sensor that is already `on` counts as motion and the undo runs at once (step "Dim: motion?") | Final review I1: the dimmed wait only reacts to a change to `on`, so motion that started while the dim commands were being sent was noticed only when that wait timed out — up to ⅓ of the delay (5 min in the Kitchen) dimmed with people in the room. Cost: one more step in the cycle |
+| D28 | The no-memory fallback turns the synced lights on with `brightness_pct: 100` (HA drops it for on/off-only lights) | Final review I2: Z-Wave and Zigbee dimmers resume their last level on a plain turn-on, and the last level is the dimmed one, so every memory loss made the room darker (255 → 76 → 23); "all on" in D5 means full brightness. Cost if wrong: after a memory loss the lights come on at full rather than at the last level |
+| D29 | The memory is restored only if at least one of its lights has a value (`has_value`); otherwise all on | Final review M2: with every memory light `unavailable` the restore turned nothing on and the run ended at step d, leaving the occupant in the dark |
 | D25 | At deploy the room files get today's entity ids: the Inner living room automation becomes "Dining room: Motion active lights" (id `dining_room_motion_active_lights`, the dining-room chandelier and motion sensor; its file keeps its path), the living room loses the piano light, the kitchen and bathroom lights get their `…_lights` names, and the bathroom holds on `sensor.master_bathroom_motion_sensor_humidity` > 60 % | Six of the 2024 entity ids no longer exist (§2), so the migrated automations would never work as written. Joachim chose the rename (2026-09-26) and a raw-humidity threshold ("nobody has been showering there for months"). 60 % sits above every reading of the last ten days (max 54); it is a guess until a shower is measured (V6) |
 | D20 | Tests in `tests/motion_lights/` with their own conftest and a separate mutation script; shared HA pin, plus one run on 2026.9.3 before deploy | Stays out of the cabin's files; the home instance runs a newer HA than the pin |
 | D21 | Deploy needs `sudo`, asked before first use; backups, config check, restore and stop on failure | Root-owned config; user rule: never half-complete a deploy |
@@ -310,7 +323,9 @@ V1–V3 were answered by a throwaway spike against HA 2026.8.3 on 2026-09-25 (al
 
 - A sensor stuck `on` keeps the lights on: it looks like a room in use.
 - Lights switched on by hand in an empty room stay on until motion, an HA start or a reload starts a run.
-- The memory is lost at an HA restart (D15).
+- The memory is lost at an HA restart and at every scene reload — the UI scene editor reloads on each save
+  (`components/homeassistant/scene.py:202`, `platform.async_reset()`). The next entry then turns every synced
+  light on at full brightness (D28) and the next dim rebuilds the memory.
 - A hold releases up to 30 s after its conditions turn false; a hold longer than `max_hold` (a long clean) dims and
   switches the room off, and motion brings the lights back.
 - Lux is checked only when entering a dark room, not while the room is in use.

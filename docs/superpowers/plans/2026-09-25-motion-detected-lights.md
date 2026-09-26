@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-motion-detected-lights-design.md` — read it first. F1–F12, D1–D24, T1–T18, V1–V5 and A1–A9 below refer to it. **Appendix A** of this plan is the finished blueprint; Tasks 1–8 build it step by step.
 
-**How this plan was checked (2026-09-25):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8, applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (84 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 22 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
+**How this plan was checked (2026-09-25/26):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8 and the final-review fix wave (Task 12b), applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (89 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 26 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
 
 ## Global Constraints
 
@@ -110,12 +110,14 @@ class FakeLights:
     """Registers light.turn_on / light.turn_off, records every call and applies it to the entity state.
 
     Like Home Assistant, a call for several lights changes every light that answers and raises afterwards
-    if one of them failed.
+    if one of them failed. Like a Z-Wave or Zigbee dimmer, a plain turn_on (no brightness) resumes the level
+    the light had when it was last on.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.kinds: dict[str, str] = {}
+        self.last_level: dict[str, int] = {}
         self.calls: list[tuple[str, str, dict]] = []
         self.failing: set[str] = set()
         self.after_call: Callable[[str, str, dict], None] | None = None
@@ -134,6 +136,8 @@ class FakeLights:
         attrs: dict[str, Any] = {"supported_color_modes": modes, "color_mode": mode if on else None}
         if kind != "onoff":
             attrs["brightness"] = brightness if on else None  # real HA lights report None while off
+            if on:
+                self.last_level[entity_id] = brightness
         if kind == "colour":
             attrs["color_temp_kelvin"] = color_temp_kelvin if on else None
         self.hass.states.async_set(entity_id, "on" if on else "off", attrs)
@@ -170,7 +174,10 @@ class FakeLights:
                 failed.append(entity_id)
                 continue
             old = self.hass.states.get(entity_id).attributes
-            brightness = data.get("brightness", old.get("brightness") or 255)
+            if "brightness_pct" in data:
+                brightness = round(255 * float(data["brightness_pct"]) / 100)
+            else:
+                brightness = data.get("brightness", old.get("brightness") or self.last_level.get(entity_id, 255))
             kelvin = data.get("color_temp_kelvin", old.get("color_temp_kelvin") or 2700)
             self.set(entity_id, True, int(brightness), int(kelvin))
             self._after("turn_on", entity_id, data)
@@ -413,7 +420,7 @@ async def test_t1_motion_in_a_dark_room_turns_every_light_on(hass: HomeAssistant
     lights.add(LAMP, "colour")
     await room()
     await set_state(hass, MOTION, "on")
-    assert lights.calls_of("turn_on") == [(CEILING, {}), (LAMP, {})]
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness_pct": 100}), (LAMP, {"brightness_pct": 100})]
     assert lights.brightness(CEILING) == 255 and lights.is_on(LAMP)
 
 
@@ -908,7 +915,7 @@ async def test_d23_motion_while_the_dim_is_being_sent_is_not_lost(
     lights.after_call = someone_walks_in
     await clock(41)
     lights.after_call = None
-    await clock(25)  # the dimmed wait saw no new 'on' and timed out at T0 + 60
+    # R7: the check right after the dim sees the sensor on and undoes the dim at once, not after the dimmed wait
     assert lights.brightness(CEILING) == 255 and lights.brightness(LAMP) == 255
     assert current(hass) == 1
 
@@ -1065,9 +1072,11 @@ git commit -m "feat(motion-detected-lights): motion during the dim restores the 
 until the room is empty and keeps the memory (T6); motion before the dim never reverts a change (T5);
 a memory holding a light outside the room is not restored (D24, Review Focus 4)."""
 
+import pathlib
+
 from homeassistant.core import HomeAssistant
 
-from .conftest import CEILING, LAMP, MEMORY, MEMORY_ID, MOTION, STRIP, current, set_state
+from .conftest import CEILING, DIMMED, LAMP, MEMORY, MEMORY_ID, MOTION, STRIP, current, enter_and_leave, set_state
 from .fakes import FakeLights
 
 
@@ -1154,7 +1163,36 @@ async def test_review_a_memory_holding_a_light_outside_the_room_is_not_restored(
     lights.calls.clear()
     await set_state(hass, MOTION, "on")
     assert not lights.is_on(STRIP)
-    assert lights.calls_of("turn_on") == [(CEILING, {}), (LAMP, {})]
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness_pct": 100}), (LAMP, {"brightness_pct": 100})]
+
+
+async def test_review_a_memory_whose_lights_are_all_unavailable_is_not_used(
+    hass: HomeAssistant, lights: FakeLights, room, clock
+) -> None:
+    """R9: restoring it would turn nothing on and the run would end with the occupant in the dark."""
+    await leave_a_memory(hass, lights, room, clock, ceiling=150)  # the memory holds the ceiling only
+    lights.set_unavailable(CEILING)
+    lights.calls.clear()
+    await set_state(hass, MOTION, "on")
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness_pct": 100}), (LAMP, {"brightness_pct": 100})]
+    assert lights.is_on(LAMP)
+
+
+async def test_review_after_the_memory_is_lost_the_lights_come_back_at_full_brightness(
+    hass: HomeAssistant, lights: FakeLights, room, clock
+) -> None:
+    """R6: a real dimmer resumes its last level on a plain turn_on, and the last level is the dimmed one."""
+    lights.add(CEILING)
+    lights.add(LAMP, "colour")
+    await room()
+    await enter_and_leave(hass)
+    await clock(61)  # dimmed, then off: DIMMED is what the dimmers remember
+    assert lights.last_level[CEILING] == DIMMED
+    pathlib.Path(hass.config.path("configuration.yaml")).write_text("scene: []\n")  # what the reload re-reads
+    await hass.services.async_call("scene", "reload", blocking=True)  # the UI scene editor does this on every save
+    assert hass.states.get(MEMORY) is None
+    await set_state(hass, MOTION, "on")
+    assert lights.brightness(CEILING) == 255 and lights.brightness(LAMP) == 255
 ```
 
 - [ ] **Step 2: Run them and see them fail**
@@ -1739,6 +1777,8 @@ async def test_t14_single_entity_strings_work(hass: HomeAssistant, lights: FakeL
     await room(trigger_sensors=MOTION, synced_lights=CEILING)
     await set_state(hass, MOTION, "on")
     assert lights.is_on(CEILING)
+    await clock(120)
+    assert lights.brightness(CEILING) == 255  # the room is in use as long as the one sensor is on
     await set_state(hass, MOTION, "off")
     await clock(61)
     assert not lights.is_on(CEILING) and current(hass) == 0
@@ -2308,6 +2348,39 @@ def test_only_the_input_block_and_the_automation_name_change(key: str) -> None:
             assert line in after, line
 
 
+STRAY_COMMENT = """\
+automation:
+  - id: 'hallway_motion_active_lights'
+    alias: "Hallway: Motion active lights"
+    use_blueprint:
+      path: motion_detected_lights.yaml
+      input:
+        trigger_sensors:
+          - binary_sensor.hallway_motion_sensor_motion_detection
+          - binary_sensor.hallway_stairway_motion_sensor_motion_detection
+        synced_lights:
+          - light.hallway_ceiling_light
+        illuminance_sensors:
+          - sensor.lux_a
+        after_wait_actions:
+        # a comment at the keys' own indent, inside the block being removed
+          - wait_template: "{{ b }}"
+        delay: 3"""
+
+
+def test_a_comment_inside_a_removed_block_makes_the_script_refuse_rather_than_glue() -> None:
+    """R8: the comment ends the removal early and the rest of the block would attach to `illuminance_sensors`."""
+    with pytest.raises(ValueError, match="does not read back"):
+        migration.migrate(STRAY_COMMENT, ROOMS["hallway"])
+
+
+def test_an_input_the_migration_does_not_touch_is_kept_verbatim() -> None:
+    text = STRAY_COMMENT.replace("        # a comment at the keys' own indent, inside the block being removed\n", "")
+    result = migration.migrate(text, ROOMS["hallway"])
+    inputs = migration._find_automations(yaml.load(result, Loader=migration._AnyTagLoader))[0]["use_blueprint"]["input"]
+    assert inputs["illuminance_sensors"] == ["sensor.lux_a"] and inputs["delay"] == 3
+
+
 def test_a_file_without_the_blueprint_is_refused() -> None:
     with pytest.raises(ValueError, match="expected one automation"):
         migration.migrate("automation: []\n", ROOMS["hallway"])
@@ -2331,6 +2404,16 @@ def test_the_command_writes_the_new_file_and_prints_the_diff(tmp_path: pathlib.P
 def test_the_command_reports_a_missing_file(tmp_path: pathlib.Path, capsys) -> None:
     assert migration.main([str(tmp_path / "src"), str(tmp_path / "dst"), "--only", "kitchen"]) == 1
     assert "FAILED kitchen" in capsys.readouterr().err
+
+
+def test_the_command_writes_nothing_unless_every_room_succeeds(tmp_path: pathlib.Path, capsys) -> None:
+    """R8: a half-written DST must never be packaged for the deploy."""
+    source = tmp_path / "src" / ROOMS["hallway"]["file"]
+    source.parent.mkdir(parents=True)
+    source.write_text(live("hallway"))  # the kitchen's file is missing
+    assert migration.main([str(tmp_path / "src"), str(tmp_path / "dst"), "--only", "hallway", "--only", "kitchen"]) == 1
+    assert not (tmp_path / "dst").exists()
+    assert "FAILED kitchen" in capsys.readouterr().err
 ```
 
 - [ ] **Step 2: Run them and see them fail**
@@ -2352,11 +2435,13 @@ motion_detected_lights.yaml:
 - `trigger_sensors` and `synced_lights` are replaced in place by the room's values (today's entity ids);
 - `after_wait_actions` and `wait_actions_before_dim` are removed with everything nested under them;
 - `hold_before_dim` and `hold_conditions` are appended.
-Every other line, comments included, is kept.
+Every other line, comments included, is kept. The result is read back and must equal the source's inputs
+minus the removed ones plus the room's values, or the room is refused.
 
-    uv run python scripts/migrate_motion_rooms.py SRC DST [--rooms FILE] [--only KEY ...]
+    uv run python scripts/migrate_motion_rooms.py SRC DST [--rooms FILE] [--only KEY [--only KEY ...]]
 
-reads SRC/<file>, writes DST/<file> and prints a unified diff per room. It never writes to SRC.
+reads SRC/<file> for every room, and only when every room succeeds writes DST/<file> and prints a unified
+diff per room. It never writes to SRC.
 """
 
 from __future__ import annotations
@@ -2445,6 +2530,13 @@ def _rename(lines: list[str], path_index: int, room: dict) -> None:
             lines[i] = prefix + _render({key: room[key]}, 0)[0]
 
 
+def _load(text: str) -> object:
+    try:
+        return yaml.load(text, Loader=_AnyTagLoader)
+    except yaml.YAMLError as err:
+        raise ValueError(f"not valid YAML: {err}") from err
+
+
 def migrate(text: str, room: dict) -> str:
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -2452,6 +2544,11 @@ def migrate(text: str, room: dict) -> str:
     paths = [i for i, line in enumerate(lines) if line.strip() == f"path: {BLUEPRINT_FILE}"]
     if len(paths) != 1:
         raise ValueError(f"expected one automation using {BLUEPRINT_FILE}, found {len(paths)}")
+    sources = _find_automations(_load(text))
+    if len(sources) != 1:
+        raise ValueError(f"expected one automation using {BLUEPRINT_FILE}, found {len(sources)} when parsed")
+    before = sources[0]["use_blueprint"].get("input") or {}
+    expected = {k: v for k, v in before.items() if k not in REMOVED} | {k: room[k] for k in REPLACED + ADDED}
     start = next((i for i in range(paths[0] + 1, len(lines)) if lines[i].strip() == "input:"), None)
     if start is None:
         raise ValueError("no `input:` after the blueprint path")
@@ -2485,14 +2582,12 @@ def migrate(text: str, room: dict) -> str:
     result = "".join(head + kept + render_holds(room, key_indent) + tail + lines[end:])
 
     try:
-        automations = _find_automations(yaml.load(result, Loader=_AnyTagLoader))
-    except yaml.YAMLError as err:
-        raise ValueError(f"the migrated file is not valid YAML: {err}") from err
-    inputs = (automations[0]["use_blueprint"].get("input") or {}) if len(automations) == 1 else {}
+        automations = _find_automations(_load(result))
+    except ValueError as err:
+        raise ValueError(f"the migrated file is {err}") from err
+    inputs = (automations[0]["use_blueprint"].get("input") or {}) if len(automations) == 1 else None
     if (
-        len(automations) != 1
-        or any(key in inputs for key in REMOVED)
-        or any(inputs.get(key) != room[key] for key in ADDED + REPLACED)
+        inputs != expected
         or any(automations[0].get(key) != room[key] for key in RENAMED if key in room)
     ):
         raise ValueError("the migrated file does not read back as intended")
@@ -2507,18 +2602,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", action="append", default=[])
     args = parser.parse_args(argv)
     rooms: dict[str, dict] = yaml.safe_load(args.rooms.read_text())
+    results: list[tuple[dict, str, str]] = []
     failed = False
     for key, room in rooms.items():
         if args.only and key not in args.only:
             continue
-        source = args.src / room["file"]
         try:
-            before = source.read_text()
-            after = migrate(before, room)
+            before = (args.src / room["file"]).read_text()
+            results.append((room, before, migrate(before, room)))
         except (OSError, ValueError) as err:
             print(f"FAILED {key}: {err}", file=sys.stderr)
             failed = True
-            continue
+    if failed:
+        return 1  # nothing is written unless every room succeeds
+    for room, before, after in results:
         target = args.dst / room["file"]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(after)
@@ -2526,7 +2623,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.writelines(difflib.unified_diff(
             shown.splitlines(keepends=True), after.splitlines(keepends=True), f"a/{room['file']}", f"b/{room['file']}"
         ))
-    return 1 if failed else 0
+    return 0
 
 
 if __name__ == "__main__":
@@ -2667,6 +2764,18 @@ MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
     ("stay dark in a darker room (lux comparison reversed)",
      "and (lux_values | sum / lux_values | count) > lux_threshold | float }}",
      "and (lux_values | sum / lux_values | count) < lux_threshold | float }}"),
+    ("miss motion that starts while the dim is being sent (drop the dim motion check)",
+     "        - alias: \"Dim: motion?\"\n          if: \"{{ sensors | select('is_state', 'on') | list | count > 0 }}\"",
+     "        - alias: \"Dim: motion?\"\n          if: \"{{ false }}\""),
+    ("take trigger_sensors as given (drop the string normalisation)",
+     "sensors: \"{{ [sensors_input] if sensors_input is string else sensors_input | list }}\"",
+     "sensors: \"{{ sensors_input }}\""),
+    ("restore a memory whose lights are all unavailable (drop the has_value guard)",
+     "\n                 and saved | select('has_value') | list | count > 0 }}",
+     " }}"),
+    ("turn the fallback on without a brightness (a dimmer resumes its dimmed level)",
+     "                data:\n                  brightness_pct: 100\n                continue_on_error: true\n    else:",
+     "                continue_on_error: true\n    else:"),
 ]
 
 
@@ -2756,15 +2865,16 @@ Switches a room's lights on with motion and off once the room has been quiet for
 or newer.
 
 - **As last left.** When the dim starts, the lights that are on are saved; the next entry into a dark room restores
-  them. Without a saved state (first use, after an HA restart) every light goes on.
+  them. Without a saved state (first use, after an HA restart or a scene reload) every light goes on at full
+  brightness.
 - **Dim, then off.** Two thirds of the delay at full brightness, the last third dimmed. Motion during the dim brings
   the lights back.
 - **A light switched off by hand stays off** until the room has been empty; motion never switches it back on while
   the room is in use.
 - **Holds.** The countdown waits while any hold condition is true (housekeeping, a shower, music), re-checked every
   30 s, never longer than the maximum hold. Coupling open rooms is a condition on the other room's motion sensor.
-- **Never stuck.** One run per room; every loop waits for a real sensor event or a timer. After an HA start or an
-  automation reload, lights left on are switched off after the delay.
+- **Never stuck.** One run per room; every loop waits for a real sensor event or a timer. Lights that are on when
+  HA starts or the automations reload are switched off after the delay.
 
 | Input | Default | Notes |
 |---|---|---|
@@ -2820,6 +2930,81 @@ After this task: whole-branch review, one fix wave, a scoped re-review, then mer
 
 ---
 
+### Task 12b: Final-review fix wave (rulings R6–R9)
+
+**Files:**
+- Modify: `automation/motion_detected_lights.yaml`, `tests/motion_lights/fakes.py`, `tests/motion_lights/test_01_entry.py`, `tests/motion_lights/test_03_undo_dim.py`, `tests/motion_lights/test_04_memory.py`, `tests/motion_lights/test_08_robustness.py`, `tests/motion_lights/test_10_migration.py`, `scripts/migrate_motion_rooms.py`, `scripts/mutation_check_motion.py`, `README.md`
+
+The whole-branch review (2026-09-26) found five Important items; the controller ruled and validated the fixes in the scratch copy, and one implementer applied them as a single commit. The blueprint edits, in order (each block occurs exactly once at stage 8):
+
+Edit 1 — replace this block (it occurs exactly once):
+
+```yaml
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ lights }}"
+                continue_on_error: true
+    else:
+```
+
+with:
+
+```yaml
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ lights }}"
+                data:
+                  brightness_pct: 100
+                continue_on_error: true
+    else:
+```
+
+Edit 2 — replace this block (it occurs exactly once):
+
+```yaml
+              {{ saved | count > 0 and saved | reject('in', lights) | list | count == 0 }}
+```
+
+with:
+
+```yaml
+              {{ saved | count > 0 and saved | reject('in', lights) | list | count == 0
+                 and saved | select('has_value') | list | count > 0 }}
+```
+
+Edit 3 — replace this block (it occurs exactly once):
+
+```yaml
+                  brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
+                continue_on_error: true
+        - alias: "g. hold dimmed"
+```
+
+with:
+
+```yaml
+                  brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
+                continue_on_error: true
+        - alias: "Dim: motion?"
+          if: "{{ sensors | select('is_state', 'on') | list | count > 0 }}"
+          then:
+            - variables:
+                outcome: motion
+        - alias: "g. hold dimmed"
+```
+
+What changed and why (spec D27–D29, §6):
+- **I1 → D27.** A sensor already `on` right after the dim counts as motion, so the undo runs at once instead of after the dimmed wait. `test_d23_…` now asserts full brightness right after the dim; mutation "miss motion that starts while the dim is being sent".
+- **I2 → D28.** The no-memory fallback carries `brightness_pct: 100`: real dimmers resume their last (dimmed) level on a plain turn-on. `FakeLights` now resumes its last level too, and `test_review_after_the_memory_is_lost_…` reloads scenes (which wipes `scene.create` scenes) and expects 255. Mutation "turn the fallback on without a brightness".
+- **M2 → D29.** The memory is restored only if one of its lights `has_value`; `test_review_a_memory_whose_lights_are_all_unavailable_is_not_used`; mutation "restore a memory whose lights are all unavailable".
+- **M1.** `test_t14_…` keeps the single string sensor on for 120 s; mutation "take trigger_sensors as given".
+- **I5/M3 → §6.** `migrate()` parses the source too and requires the result's inputs to equal the source's minus the removed ones plus the room's values; `main()` writes nothing unless every room succeeds. Tests: the stray-comment refusal, an untouched input kept verbatim, no partial writes.
+- **M6/I2 → README.** "after an HA restart or a scene reload … at full brightness"; "lights that are on when HA starts or the automations reload".
+
+The final files are Appendix A and the test/script files as they stand on the branch after this commit. Run: `uv run pytest tests/motion_lights -q` → 89 passed; `uv run python scripts/mutation_check_motion.py` → `all 26 mutations killed`; `uv run ruff check .` → clean.
+
+---
+
 ### Task 13: Deploy to the home instance (controller, after the user has merged)
 
 **Files:** none in the repo. Uses `scripts/migrate_motion_rooms.py` and `tests/motion_lights/rooms.yaml`.
@@ -2849,7 +3034,7 @@ uv run python scripts/migrate_motion_rooms.py "$D/live" "$D/new"
 mkdir -p "$D/new/blueprints/automation" && cp automation/motion_detected_lights.yaml "$D/new/blueprints/automation/"
 ```
 
-Expected: exit 0 and seven diffs, identical to `diff tests/motion_lights/rooms_live/<key>.yaml tests/motion_lights/rooms_live/<key>.migrated.yaml` for each room (if a live file no longer equals its `rooms_live/<key>.yaml` copy, stop and ask: it was edited since 2026-09-26). In every file `after_wait_actions`/`wait_actions_before_dim` gone and `hold_before_dim`/`hold_conditions` added; the Inner living room file renamed to `dining_room_motion_active_lights` / "Dining room: Motion active lights" with the dining-room sensor and chandelier; the Living room without the piano light and holding on the dining-room sensor; the Kitchen with `…_counter_lights`/`…_stairway_lights`; the bathroom with `…_ceiling_lights` and the three holds. Nothing else changes; every comment stays. Show the diffs to the user. If the live blueprint or any room file differs from the fetched 2026-09-26 copies, stop and ask.
+Before migrating, gate on the fixtures: for each room `cmp "$D/live/<file>" tests/motion_lights/rooms_live/<key>.yaml` must be silent (the live file is byte-identical to the 2026-09-26 copy); if any differs, stop and ask — it was edited since. The script writes nothing unless every room succeeds. Then `cmp "$D/new/<file>" tests/motion_lights/rooms_live/<key>.migrated.yaml` for each room must be silent too: what goes to the instance is exactly what the tests pin. Expected: exit 0 and seven diffs identical to `diff rooms_live/<key>.yaml rooms_live/<key>.migrated.yaml`. In every file `after_wait_actions`/`wait_actions_before_dim` are gone and `hold_before_dim`/`hold_conditions` added; the Inner living room file renamed to `dining_room_motion_active_lights` / "Dining room: Motion active lights" with the dining-room sensor and chandelier; the Living room without the piano light and holding on the dining-room sensor; the Kitchen with `…_counter_lights`/`…_stairway_lights`; the bathroom with `…_ceiling_lights` and the three holds. Comments *inside* the removed or replaced blocks go with them (the dining room's `#- binary_sensor.test_on_off_bool`, the «open» comment, the bathroom's "Wait for media_player…"); every other line stays. Show the diffs to the user.
 
 - [ ] **Step 4: Ask for sudo**
 
@@ -2861,18 +3046,20 @@ Write `$D/apply.sh`:
 
 ```bash
 #!/bin/bash
-# sudo bash /tmp/motion-apply.sh : back up the files in /tmp/motion-new.tar, then install them.
+# sudo bash /tmp/motion-apply.sh : back up the files in /tmp/motion-new.tar, then install them,
+# keeping each file's owner and mode.
 set -euo pipefail
 C=/var/snap/home-assistant-snap/current
 B=/home/ubuntu/motion-lights-backup-$(date +%Y%m%dT%H%M%S)
 mkdir -p "$B"
 tar -tf /tmp/motion-new.tar | grep -v '/$' > "$B/files.txt"
 tar -C "$C" -cpf "$B/before.tar" -T "$B/files.txt"
-tar -C "$C" -xf /tmp/motion-new.tar --no-same-owner --no-same-permissions
-while IFS= read -r f; do chown root:root "$C/$f"; chmod 644 "$C/$f"; done < "$B/files.txt"
-sha256sum "$C/blueprints/automation/motion_detected_lights.yaml"
-echo "backup: $B/before.tar"
+while IFS= read -r f; do stat -c '%U:%G %a %n' "$C/$f"; done < "$B/files.txt" > "$B/owners.txt"
+echo "backup: $B/before.tar  (owners in $B/owners.txt)"
 echo "rollback: sudo tar -C $C -xpf $B/before.tar"
+tar -C "$C" -xf /tmp/motion-new.tar --no-same-owner --no-same-permissions
+while read -r owner mode path; do chown "$owner" "$path"; chmod "$mode" "$path"; done < "$B/owners.txt"
+sha256sum "$C/blueprints/automation/motion_detected_lights.yaml"
 ```
 
 Then:
@@ -2886,7 +3073,7 @@ ssh -t home-assistant.kgv14.dev sudo bash /tmp/motion-apply.sh
 sha256sum automation/motion_detected_lights.yaml
 ```
 
-Expected: the two sha256 sums match, and the script prints the backup and rollback lines; keep them. From here on, on any failure: run the printed rollback command on the host, the user reloads automations, stop and report.
+Expected: the two sha256 sums match, and the script prints the backup and rollback lines before it extracts; keep them. From here on, on any failure: run the printed rollback command on the host, the user reloads automations, stop and report.
 
 - [ ] **Step 6: Check the config**
 
@@ -2900,7 +3087,7 @@ The user presses **Developer tools → YAML → Automations** (reload). Then:
 ssh home-assistant.kgv14.dev 'tail -n 400 /var/snap/home-assistant-snap/current/home-assistant.log | grep -i -E "motion_detected_lights|motion_active_lights|blueprint" || echo "no blueprint messages"'
 ```
 
-Expected: no errors about the blueprint or the seven automations; they are still `off` in the UI. Report exactly what was checked.
+Expected: no errors about the blueprint or the seven automations. Six of them are still `off`; the renamed **Dining room** automation is a new entity with no saved state, so HA starts it **enabled** (final review I3) — the user switches `automation.dining_room_motion_active_lights` off at once (or does the reload while the dining room is empty and switches it off in the same minute), then deletes the orphaned registry entry `automation.inner_living_room_motion_active_lights` (Settings → Entities, it shows as unavailable/restored). Check the config for references to the old id: `ssh home-assistant.kgv14.dev 'grep -rn inner_living_room_motion_active_lights /var/snap/home-assistant-snap/current/setup /var/snap/home-assistant-snap/current/ui-lovelace.yaml 2>/dev/null'` (the migrated living-room file no longer has one; `setup/tests/test_automations.yaml` refers to the old chandelier entity and is the user's to clean up). Report exactly what was checked.
 
 ---
 
@@ -2934,7 +3121,7 @@ for entity_id, state, ts, attrs in rows:
 EOF'
 ```
 
-For each of A1–A9 write the expected and the measured time (or brightness) into the report. V4: note the state the bathroom speaker reports while playing. V5: note which synced lights report a brightness.
+For each of A1–A9 write the expected and the measured time (or brightness) into the report. V4: note the state the bathroom speaker reports while playing. Two more, from the final review: A10 restart HA (or save a scene in the UI, which reloads scenes) with the lights off, then walk in — the lights must come on at full brightness, not at the dimmed level (D28); A11 in the Kitchen (three lights, `delay` 15) wave during the dim — the lights must come back within seconds, not after five minutes (D27).
 
 - [ ] **Step 3: Restore and hand over**
 
@@ -3096,7 +3283,8 @@ actions:
           - alias: "Entry: restore memory or all on"
             if: >-
               {% set saved = state_attr(memory, 'entity_id') | default([], true) %}
-              {{ saved | count > 0 and saved | reject('in', lights) | list | count == 0 }}
+              {{ saved | count > 0 and saved | reject('in', lights) | list | count == 0
+                 and saved | select('has_value') | list | count > 0 }}
             then:
               - action: scene.turn_on
                 target:
@@ -3106,6 +3294,8 @@ actions:
               - action: light.turn_on
                 target:
                   entity_id: "{{ lights }}"
+                data:
+                  brightness_pct: 100
                 continue_on_error: true
     else:
       - alias: "Recovery: no light on"
@@ -3192,6 +3382,11 @@ actions:
                 data:
                   brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
                 continue_on_error: true
+        - alias: "Dim: motion?"
+          if: "{{ sensors | select('is_state', 'on') | list | count > 0 }}"
+          then:
+            - variables:
+                outcome: motion
         - alias: "g. hold dimmed"
           if: "{{ not (hold_before_dim | bool(true)) }}"
           then: *hold
