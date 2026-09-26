@@ -108,8 +108,8 @@ def main() -> int:
             target.write_text(original)
             status = "TIMEOUT" if rc is None else ("killed" if rc != 0 else "SURVIVED")
             print(f"{status:9s} {file}: {name}")
-            if rc == 0:
-                problems.append(f"SURVIVED {file}: {name}")
+            if rc is None or rc == 0:
+                problems.append(f"{'TIMEOUT  ' if rc is None else 'SURVIVED '}{file}: {name}")
     if problems:
         print("\n".join(problems))
         return 1
