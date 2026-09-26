@@ -111,9 +111,12 @@ triggers:
     id: reloaded
 
 variables:
-  sensors: !input trigger_sensors
-  lights: !input synced_lights
-  lux_sensors: !input illuminance_sensors
+  sensors_input: !input trigger_sensors
+  lights_input: !input synced_lights
+  lux_input: !input illuminance_sensors
+  sensors: "{{ [sensors_input] if sensors_input is string else sensors_input | list }}"
+  lights: "{{ [lights_input] if lights_input is string else lights_input | list }}"
+  lux_sensors: "{{ [lux_input] if lux_input is string else lux_input | list }}"
   lux_threshold: !input illuminance_threshold
   dim_percentage: !input dim_percentage
   delay_minutes: !input delay
@@ -149,10 +152,12 @@ actions:
               - action: scene.turn_on
                 target:
                   entity_id: "{{ memory }}"
+                continue_on_error: true
             else:
               - action: light.turn_on
                 target:
                   entity_id: "{{ lights }}"
+                continue_on_error: true
     else:
       - alias: "Recovery: no light on"
         if: "{{ lights | select('is_state', 'on') | list | count == 0 }}"
@@ -237,6 +242,7 @@ actions:
                   entity_id: "{{ repeat.item }}"
                 data:
                   brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
+                continue_on_error: true
         - alias: "g. hold dimmed"
           if: "{{ not (hold_before_dim | bool(true)) }}"
           then: *hold
@@ -264,12 +270,14 @@ actions:
                       entity_id: "{{ repeat.item }}"
                     data:
                       brightness: "{{ pre_dim_levels[repeat.item] }}"
+                    continue_on_error: true
         - condition: template
           value_template: "{{ outcome == 'none' }}"
         - alias: "i. off"
           action: light.turn_off
           target:
             entity_id: "{{ lights | select('is_state', 'on') | list }}"
+          continue_on_error: true
         - variables:
             outcome: end
       until:
