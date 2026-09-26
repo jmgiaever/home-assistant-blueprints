@@ -1,0 +1,45 @@
+blueprint:
+  name: Period of day
+  description: >-
+    The sun's current part of the day, from `sun.sun`'s elevation and `rising`.
+
+    State: `day` (the sun's top edge above the horizon: `sun.sun` elevation above −0.44°, the almanac sunrise rule),
+    `sunrise`/`sunset` (down to −6°, civil twilight), `dawn`/`dusk` (−6° … −18°, nautical and astronomical
+    twilight), `night` (below −18°). Rising or setting follows `sun.sun`'s `rising`, which flips at solar noon and
+    midnight.
+
+    Attributes: `twilight` (`day`, `civil`, `nautical`, `astronomical`, `night`) and `dusk_dawn`, the deepest
+    dusk/dawn the sun is below right now (`astronomical`, `nautical`, `civil`, `none`).
+
+    Bands: day > −0.44 ≥ civil ≥ −6 > nautical ≥ −12 > astronomical ≥ −18 > night, on `sun.sun`'s elevation
+    (refracted, 2 decimals). Unavailable until `sun.sun` has an elevation and a `rising` flag.
+  domain: template
+  source_url: https://github.com/jmgiaever/home-assistant-blueprints/blob/master/template/period_of_day.yaml
+  author: jmgiaever
+  homeassistant:
+    min_version: 2026.8.0
+sensor:
+  availability: >-
+    {{ state_attr('sun.sun', 'elevation') is number and state_attr('sun.sun', 'rising') is boolean }}
+  state: >-
+    {%- set e = state_attr('sun.sun', 'elevation') | round(2) -%}
+    {%- set b = 'day' if e > -0.44 else 'civil' if e >= -6 else 'nautical' if e >= -12 else 'astronomical' if e >= -18 else 'night' -%}
+    {%- set up = state_attr('sun.sun', 'rising') -%}
+    {%- if b in ('day', 'night') -%}{{ b }}
+    {%- elif b == 'civil' -%}{{ 'sunrise' if up else 'sunset' }}
+    {%- else -%}{{ 'dawn' if up else 'dusk' }}
+    {%- endif -%}
+  icon: >-
+    {%- set e = state_attr('sun.sun', 'elevation') | round(2) -%}
+    {%- set b = 'day' if e > -0.44 else 'civil' if e >= -6 else 'nautical' if e >= -12 else 'astronomical' if e >= -18 else 'night' -%}
+    {%- if b == 'day' -%}mdi:weather-sunny
+    {%- elif b == 'night' -%}mdi:weather-night
+    {%- else -%}mdi:weather-sunset-{{ 'up' if state_attr('sun.sun', 'rising') else 'down' }}
+    {%- endif -%}
+  attributes:
+    twilight: >-
+      {%- set e = state_attr('sun.sun', 'elevation') | round(2) -%}
+      {{ 'day' if e > -0.44 else 'civil' if e >= -6 else 'nautical' if e >= -12 else 'astronomical' if e >= -18 else 'night' }}
+    dusk_dawn: >-
+      {%- set e = state_attr('sun.sun', 'elevation') | round(2) -%}
+      {{ 'none' if e >= -6 else 'civil' if e >= -12 else 'nautical' if e >= -18 else 'astronomical' }}
