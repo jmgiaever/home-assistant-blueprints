@@ -8,12 +8,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed_exact
 
-from .conftest import BEDROOM, JOACHIM, KITCHEN, LIVING, LUKAS, helper_ts, set_helper
+from .conftest import BEDROOM, CLEAR, JOACHIM, KITCHEN, LIVING, LOCK_CALL, LUKAS, VACATE, arm, helper_ts, set_helper
 from .fakes import LOCK, SWITCH, FakeTTLock
 
 MIN = 60
-VACATE = [("lock.lock", {"entity_id": [LOCK]}),
-          ("ttlock.configure_autolock", {"entity_id": [LOCK], "enabled": True, "seconds": 30})]
 
 
 async def occupied_with_motion(hass: HomeAssistant, fake: FakeTTLock) -> float:
@@ -60,14 +58,15 @@ async def test_t6_activity_at_h_postpones_until_next_off(hass: HomeAssistant, fa
     hass.states.async_set(LIVING, "on")                   # H pushed to +45 from now
     await hass.async_block_till_done()
     await clock(10 * MIN)
-    assert fake.calls == []
+    assert fake.calls_of("lock.lock") == []
     hass.states.async_set(LIVING, "off")
     await hass.async_block_till_done()
+    fake.reset_calls()
     await clock(46 * MIN)
     assert fake.calls == VACATE
 
 
-async def test_t18_default_policy_locks_and_arms_whoever_is_home(hass: HomeAssistant, fake: FakeTTLock, policy, clock) -> None:
+async def test_t18_default_policy_locks_and_clears_whoever_is_home(hass: HomeAssistant, fake: FakeTTLock, policy, clock) -> None:
     await policy()
     hass.states.async_set(JOACHIM, "home")
     await hass.async_block_till_done()
@@ -76,34 +75,35 @@ async def test_t18_default_policy_locks_and_arms_whoever_is_home(hass: HomeAssis
     assert fake.calls == VACATE
 
 
-async def test_t24_resting_policy_off_off_leaves_door_free_then_vacates_when_phones_leave(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
+async def test_t24_resting_without_the_bolt_ends_the_window_and_leaves_the_door_free(hass, fake: FakeTTLock, policy, clock) -> None:
+    await policy(resting_lock_bolt=False)
     hass.states.async_set(JOACHIM, "home")
     await hass.async_block_till_done()
     await occupied_with_motion(hass, fake)
     await clock(50 * MIN)
-    assert fake.calls == []                               # resting: nothing on the lock
+    assert fake.calls == [CLEAR]                          # resting: the window ends, the bolt stays open (D33)
     assert hass.states.get(LOCK).state == "unlocked"
+    fake.reset_calls()
     hass.states.async_set(JOACHIM, "not_home")            # H = now + 20
     await hass.async_block_till_done()
     await clock(19 * MIN)
     assert fake.calls == []
     await clock(2 * MIN)
-    assert fake.calls == VACATE
+    assert fake.calls == [LOCK_CALL]                      # vacant: bolt; no window left to clear
 
 
 async def test_t24_person_in_a_zone_inside_the_home_zone_is_present(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
+    await policy(resting_lock_bolt=False)
     hass.states.async_set(JOACHIM, "Johanne", {"in_zones": ["zone.johanne", "zone.home"]})
     await hass.async_block_till_done()
     await occupied_with_motion(hass, fake)
     await clock(50 * MIN)
-    assert fake.calls == []                               # resting: Joachim is on the site
+    assert fake.calls == [CLEAR]                          # resting: Joachim is on the site
     assert hass.states.get(LOCK).state == "unlocked"
 
 
 async def test_t24_person_in_a_zone_elsewhere_is_not_present(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
+    await policy(resting_lock_bolt=False)
     hass.states.async_set(JOACHIM, "Work", {"in_zones": ["zone.work"]})
     await hass.async_block_till_done()
     await occupied_with_motion(hass, fake)
@@ -111,45 +111,13 @@ async def test_t24_person_in_a_zone_elsewhere_is_not_present(hass, fake: FakeTTL
     assert fake.calls == VACATE                           # vacant: a zone outside the home zone is away
 
 
-async def test_t24_resting_policy_lock_only(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_arm_auto_lock=False)
+@pytest.mark.parametrize("resting_lock_bolt", [False, True])
+async def test_t25_explicit_lock_is_never_weakened_by_a_resting_refresh(hass, fake: FakeTTLock, policy, clock, resting_lock_bolt) -> None:
+    await policy(resting_lock_bolt=resting_lock_bolt)
     hass.states.async_set(LUKAS, "home")
     await hass.async_block_till_done()
     await occupied_with_motion(hass, fake)
-    await clock(46 * MIN)
-    assert fake.calls == [("lock.lock", {"entity_id": [LOCK]})]
-    assert hass.states.get(SWITCH).state == "off"
-
-
-async def test_t24_resting_policy_arm_only(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_lock_bolt=False)
-    hass.states.async_set(LUKAS, "home")
-    await hass.async_block_till_done()
-    await occupied_with_motion(hass, fake)
-    await clock(46 * MIN)
-    assert fake.calls == [("ttlock.configure_autolock", {"entity_id": [LOCK], "enabled": True, "seconds": 30})]
-    assert hass.states.get(LOCK).state == "unlocked"
-
-
-async def test_t26_resting_arms_at_its_own_seconds_only_when_off(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_armed_seconds=60)
-    hass.states.async_set(LUKAS, "home")
-    await hass.async_block_till_done()
-    await occupied_with_motion(hass, fake)
-    await clock(46 * MIN)
-    assert fake.calls_of("ttlock.configure_autolock") == [{"entity_id": [LOCK], "enabled": True, "seconds": 60}]
-
-
-@pytest.mark.parametrize("resting_policy", [
-    {"resting_lock_bolt": False, "resting_arm_auto_lock": False, "resting_armed_seconds": 60},
-    {"resting_lock_bolt": True, "resting_arm_auto_lock": True, "resting_armed_seconds": 60},
-])
-async def test_t25_explicit_lock_is_never_weakened_by_a_resting_refresh(hass, fake: FakeTTLock, policy, clock, resting_policy) -> None:
-    await policy(**resting_policy)
-    hass.states.async_set(LUKAS, "home")
-    await hass.async_block_till_done()
-    await occupied_with_motion(hass, fake)
-    fake.event("lock by lock key")                        # armed at 30, locked
+    fake.event("lock by lock key")                        # locked, window cleared, armed at 30
     await hass.async_block_till_done()
     fake.reset_calls()
     await clock(60 * MIN)                                 # many refreshes while classified resting
@@ -158,7 +126,7 @@ async def test_t25_explicit_lock_is_never_weakened_by_a_resting_refresh(hass, fa
 
 
 async def test_t19_bedroom_motion_makes_it_resting_when_phones_are_invisible(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
+    await policy(resting_lock_bolt=False)
     await occupied_with_motion(hass, fake)
     await clock(30 * MIN)
     hass.states.async_set(BEDROOM, "on")                  # going to bed, 15 min before H
@@ -166,11 +134,11 @@ async def test_t19_bedroom_motion_makes_it_resting_when_phones_are_invisible(has
     hass.states.async_set(BEDROOM, "off")
     await hass.async_block_till_done()
     await clock(16 * MIN)
-    assert fake.calls == []                               # resting (do-nothing policy), not vacant
+    assert fake.calls == [CLEAR]                          # resting (no bolt), not vacant
 
 
 async def test_t20_vacant_needs_bedroom_quiet_for_m(hass, fake: FakeTTLock, policy, clock) -> None:
-    await policy(resting_lock_bolt=False, resting_arm_auto_lock=False)
+    await policy(resting_lock_bolt=False)
     hass.states.async_set(BEDROOM, "on")
     await hass.async_block_till_done()
     hass.states.async_set(BEDROOM, "off")                 # bedroom quiet from now, BEFORE the last living-area motion
@@ -186,7 +154,7 @@ async def test_t22_bedroom_on_at_h_does_not_postpone_the_settle(hass, fake: Fake
     hass.states.async_set(BEDROOM, "on")                  # someone in bed, still moving at H
     await hass.async_block_till_done()
     await clock(46 * MIN)
-    assert fake.calls == VACATE                           # resting policy (default lock + arm), not postponed
+    assert fake.calls == VACATE                           # resting policy (default bolt), not postponed
 
 
 async def test_t7_motion_only_configuration(hass, fake: FakeTTLock, policy, clock) -> None:
@@ -203,7 +171,7 @@ async def test_t7_presence_only_configuration(hass, fake: FakeTTLock, policy, cl
     fake.unlocked_by("unlock by fingerprint", "Joachim")
     await hass.async_block_till_done()
     fake.reset_calls()
-    await clock(50 * MIN)                                 # H passed (unlock + 45): resting (Joachim home) = lock + arm
+    await clock(50 * MIN)                                 # H passed (unlock + 45): resting (Joachim home) = bolt + clear
     assert fake.calls == VACATE
     fake.reset_calls()
     fake.unlocked_by("unlock by fingerprint", "Joachim")
@@ -227,30 +195,31 @@ async def test_t8_unavailable_sensors_count_as_inactive(hass, fake: FakeTTLock, 
     assert fake.calls == VACATE
 
 
-async def test_t9_passage_mode_suppresses_the_timer_until_the_window_ends(hass, fake: FakeTTLock, policy, clock) -> None:
+async def test_t9_the_passage_sensor_never_suppresses_a_settle(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy()
-    fake.set_passage(True)
+    fake.set_passage(True)                                # a stale window from before this automation existed
     await hass.async_block_till_done()
     await occupied_with_motion(hass, fake)
-    await clock(60 * MIN)
-    assert fake.calls == []
-    fake.set_passage(False)
+    await clock(46 * MIN)
+    assert fake.calls == VACATE                           # locked at H, and the window was cleared
+    fake.reset_calls()
+    fake.set_passage(False)                               # the old passage_off trigger is gone: nothing happens
     await hass.async_block_till_done()
-    assert fake.calls == VACATE                           # locks at window end, no extra delay
+    assert fake.calls == []
 
 
 async def test_t13_start_grace_then_safety_net(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy(grace=False)
-    fake.set_lock_state("unlocked")                       # occupied before the restart
-    fake.set_switch(on=False)
-    await hass.async_block_till_done()                    # the unlock trigger's own run (it pushes H) completes here
+    fake.set_lock_state("unlocked")                       # occupied before the restart (its run writes a window)
+    fake.set_switch(on=False)                             # and someone had disabled auto-lock in the app
+    await hass.async_block_till_done()
     await set_helper(hass, dt_util.utcnow().timestamp() - 3600)   # ...and the restored helper says H is long past
     await hass.async_block_till_done()
     fake.reset_calls()
     await clock(110)
     assert fake.calls == []                               # inside the 2-minute grace
     await clock(7 * MIN)                                  # a safety-net tick after the grace
-    assert fake.calls == VACATE
+    assert fake.calls == [LOCK_CALL, arm(30), CLEAR]
 
 
 async def test_t17_lock_unavailable_at_h_notifies_then_settles_when_back(hass, fake: FakeTTLock, policy, clock, notifications) -> None:

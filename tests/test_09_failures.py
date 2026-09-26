@@ -1,8 +1,10 @@
 """T12 one guarded retry after 10 s, then a persistent notification plus the notify actions; success dismisses."""
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
-from .fakes import LOCK, SWITCH, FakeTTLock
+from .conftest import set_helper
+from .fakes import LOCK, PASSAGE, SWITCH, FakeTTLock
 
 
 async def occupied(hass: HomeAssistant, fake: FakeTTLock) -> None:
@@ -20,6 +22,7 @@ async def test_t12_one_failure_is_retried_silently(hass: HomeAssistant, fake: Fa
     assert len(fake.calls_of("lock.lock")) == 2
     assert hass.states.get(LOCK).state == "locked"
     assert hass.states.get(SWITCH).state == "on"
+    assert hass.states.get(PASSAGE).state == "off"        # the window was cleared after the retry
     assert notifications["create"] == []
     assert hooks["notify"] == []
 
@@ -58,17 +61,20 @@ async def test_t12_retry_is_skipped_when_a_newer_event_arrived(hass: HomeAssista
     fake.unlocked_by("unlock by fingerprint", "Joachim") # newer lock event: the household came back
     await clock(30, step=5)
     assert len(fake.calls_of("lock.lock")) == 1           # no retry
-    assert hass.states.get(SWITCH).state == "off"         # occupy won
+    assert hass.states.get(PASSAGE).state == "on"         # occupy won: its run wrote a fresh window
 
 
-async def test_t12_occupy_failure_is_retried_without_notification(hass: HomeAssistant, fake: FakeTTLock, policy, clock, notifications) -> None:
+async def test_t12_a_silent_occupy_failure_is_repaired_by_the_safety_net(hass: HomeAssistant, fake: FakeTTLock, policy, clock, notifications) -> None:
     await policy()
-    fake.fail("ttlock.configure_autolock", times=1)
+    fake.fail("ttlock.configure_passage_mode", times=1)   # accepted by the cloud, the lock never got it
     fake.event("unlock by fingerprint", operator="Joachim")
-    await clock(25, step=5)
-    assert len(fake.calls_of("ttlock.configure_autolock")) == 2
-    assert hass.states.get(SWITCH).state == "off"
+    await clock(15, step=5)                               # the 10 s wait for the sensor times out; no in-run retry (D31)
+    assert len(fake.calls_of("ttlock.configure_passage_mode")) == 1
+    assert hass.states.get(PASSAGE).state == "off"
     assert notifications["create"] == []
+    await clock(90)                                       # the next 5-minute tick repairs it
+    assert len(fake.calls_of("ttlock.configure_passage_mode")) == 2
+    assert hass.states.get(PASSAGE).state == "on"
 
 
 async def test_t12_stale_notification_is_dismissed_when_the_door_heals_out_of_band(hass: HomeAssistant, fake: FakeTTLock, policy, clock, notifications) -> None:
@@ -78,7 +84,7 @@ async def test_t12_stale_notification_is_dismissed_when_the_door_heals_out_of_ba
     fake.event("lock by lock key")
     await clock(40, step=5)
     assert len(notifications["create"]) == 1                # could not secure the door
-    assert hass.states.get(SWITCH).state == "on"           # the arm step succeeded
+    assert hass.states.get(PASSAGE).state == "off"         # the clear step still ran
     fake.set_lock_state("locked")                          # someone locked it by hand
     fake.reset_calls()
     fake.event("lock by app")                              # the echo / next explicit lock: nothing left to do
@@ -104,21 +110,19 @@ async def test_t12_safety_net_retries_an_unsecured_door(hass, fake: FakeTTLock, 
 async def test_t12_a_queued_settle_never_bolts_a_door_unlocked_meanwhile(hass, fake: FakeTTLock, policy, clock) -> None:
     """A settle queued behind a slow vacate must not act on a stale snapshot (final review I4)."""
     await policy()
-    fake.set_passage(True)                                 # keeps the timer from settling on its own
-    await hass.async_block_till_done()
     await occupied(hass, fake)
     fake.fail("lock.lock", times=2)
     fake.event("lock by lock key")                        # run A: vacate, parked on its waits
     await clock(5, step=5)
-    fake.set_passage(False)                                # run B (passage_off settle) queued behind A
-    await clock(10, step=5)
-    fake.unlocked_by("unlock by fingerprint", "Joachim")  # the household comes back while A is still parked
+    await set_helper(hass, dt_util.utcnow().timestamp() + 4)   # H in 4 s: run B (the time trigger) queues behind A
+    await clock(5, step=5)
+    fake.unlocked_by("unlock by fingerprint", "Joachim")  # run C: the household comes back while A is still parked
     await clock(40, step=5)
     assert hass.states.get(LOCK).state == "unlocked"
     # The newer event supersedes both A's own retry (the pre-existing guard: D10) and B's whole
-    # settle (this fix): exactly one lock.lock call is ever made.
+    # settle (final review I4): exactly one lock.lock call is ever made, and C wrote a fresh window.
     assert len(fake.calls_of("lock.lock")) == 1
-    assert hass.states.get(SWITCH).state == "off"
+    assert hass.states.get(PASSAGE).state == "on"
 
 
 async def test_t17_unavailable_switch_posts_settle_pending_and_makes_no_call(hass: HomeAssistant, fake: FakeTTLock, policy, notifications) -> None:

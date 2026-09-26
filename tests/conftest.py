@@ -1,11 +1,11 @@
-"""Shared fixtures: a real HA core, the blueprint installed in a temp config dir, a fake lock."""
+"""Shared fixtures: a real HA core, the blueprint installed in a temp config dir, a fake lock, two helpers."""
 
 from __future__ import annotations
 
 import asyncio
 import pathlib
 import shutil
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -20,6 +20,7 @@ BLUEPRINT = REPO / "automation" / "cabin_auto_lock.yaml"
 BLUEPRINT_PATH = "jmgiaever/cabin_auto_lock.yaml"
 
 HELPER = "input_datetime.hytta_vacancy"
+PASSAGE_HELPER = "input_datetime.hytta_passage_until"
 STATE = "input_select.hytta_state"
 KITCHEN = "binary_sensor.kitchen_motion"
 LIVING = "binary_sensor.living_motion"
@@ -28,6 +29,38 @@ JOACHIM = "person.joachim"
 LUKAS = "person.lukas"
 AUTOMATION = "automation.hytta_auto_lock_policy"
 
+W_NONE_BEFORE = 978307200.0        # 2001-01-01T00:00:00Z: any W before this means "no window" (D29)
+
+# ---- expected service calls ----
+LOCK_CALL = ("lock.lock", {"entity_id": [LOCK]})
+CLEAR = ("ttlock.configure_passage_mode", {"entity_id": [LOCK], "enabled": False})
+VACATE = [LOCK_CALL, CLEAR]        # a settle from an unlocked door with a live window and auto-lock still armed
+
+
+def arm(seconds: int = 30) -> tuple[str, dict]:
+    return ("ttlock.configure_autolock", {"entity_id": [LOCK], "enabled": True, "seconds": seconds})
+
+
+def open_data(start: str, end: str, day: str) -> dict:
+    """The data of one opening passage write (what calls_of() returns)."""
+    return {"entity_id": [LOCK], "enabled": True, "auto_unlock": False, "all_day": False,
+            "start_time": start, "end_time": end, "days": [day]}
+
+
+def open_call(start: str, end: str, day: str) -> tuple[str, dict]:
+    return ("ttlock.configure_passage_mode", open_data(start, end, day))
+
+
+def local_ts(*args: int) -> float:
+    """datetime(*args) in the harness time zone as a UTC timestamp."""
+    return datetime(*args, tzinfo=dt_util.DEFAULT_TIME_ZONE).timestamp()
+
+
+def at(hour: int, minute: int, second: int = 30, microsecond: int = 123456, day: int = 23) -> datetime:
+    """A fixed wall clock on Wednesday 2026-09-23 (local); policy() keeps it when the minute is a multiple of 5."""
+    return datetime(2026, 9, day, hour, minute, second, microsecond, tzinfo=dt_util.DEFAULT_TIME_ZONE)
+
+
 DEFAULT_INPUTS: dict = {
     "lock_entity": LOCK,
     "last_trigger_sensor": TRIGGER,
@@ -35,12 +68,12 @@ DEFAULT_INPUTS: dict = {
     "last_operator_sensor": OPERATOR,
     "passage_mode_sensor": PASSAGE,
     "vacancy_helper": HELPER,
+    "passage_helper": PASSAGE_HELPER,
     "motion_delay": 45,
     "presence_delay": 20,
+    "passage_slack": 15,
     "armed_seconds": 30,
     "resting_lock_bolt": True,
-    "resting_arm_auto_lock": True,
-    "resting_armed_seconds": 30,
     "motion_sensors": [KITCHEN, LIVING],
     "resting_sensors": [BEDROOM],
     "presence_entities": [JOACHIM, LUKAS],
@@ -55,6 +88,14 @@ DEFAULT_INPUTS: dict = {
     "on_resting": [{"action": "test.on_resting"}],
     "on_vacant": [{"action": "test.on_vacant"}],
 }
+
+
+@pytest.fixture(autouse=True)
+def fixed_wall_clock(freezer):
+    """Every test starts on Wednesday 2026-09-23 14:00 local. The suite must never depend on the real clock:
+    within an hour of midnight the arrival window is clamped to 23:59 and the 00:00 tick reopens it, which
+    changes the call sequences the settle tests assert (found 2026-09-23 at 23:2x harness time)."""
+    freezer.move_to(datetime(2026, 9, 23, 14, 0, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE))
 
 
 @pytest.fixture
@@ -109,13 +150,26 @@ def helper_ts(hass: HomeAssistant) -> float:
     return float(hass.states.get(HELPER).attributes["timestamp"])
 
 
+def w_ts(hass: HomeAssistant) -> float:
+    return float(hass.states.get(PASSAGE_HELPER).attributes["timestamp"])
+
+
+def w_is_none(hass: HomeAssistant) -> bool:
+    return w_ts(hass) < W_NONE_BEFORE
+
+
 async def set_helper(hass: HomeAssistant, ts: float) -> None:
     await hass.services.async_call("input_datetime", "set_datetime", {"entity_id": HELPER, "timestamp": ts}, blocking=True)
 
 
+async def set_w_none(hass: HomeAssistant) -> None:
+    await hass.services.async_call("input_datetime", "set_datetime",
+                                   {"entity_id": PASSAGE_HELPER, "datetime": "2000-01-01 00:00:00"}, blocking=True)
+
+
 @pytest.fixture
 async def policy(hass: HomeAssistant, fake: FakeTTLock, hooks, notifications, clock, freezer):
-    """Set up helpers + the blueprint automation. Scene after setup: VACANT, grace passed, calls cleared."""
+    """Set up helpers + the blueprint automation. Scene after setup: VACANT, no window, grace passed, calls cleared."""
 
     async def _setup(grace: bool = True, **overrides) -> None:
         # Deterministic position in the 5-minute safety-net cycle: start at M0:30.123456 of the current
@@ -131,13 +185,18 @@ async def policy(hass: HomeAssistant, fake: FakeTTLock, hooks, notifications, cl
             hass.states.async_set(person, "not_home")
         assert await async_setup_component(
             hass, "input_datetime",
-            {"input_datetime": {"hytta_vacancy": {"name": "Hytta vacancy", "has_date": True, "has_time": True}}},
+            {"input_datetime": {
+                "hytta_vacancy": {"name": "Hytta vacancy", "has_date": True, "has_time": True},
+                "hytta_passage_until": {"name": "Hytta passage until", "has_date": True, "has_time": True},
+            }},
         )
         assert await async_setup_component(
             hass, "input_select",
             {"input_select": {"hytta_state": {"options": ["occupied", "resting", "vacant"], "initial": "vacant"}}},
         )
         await set_helper(hass, dt_util.utcnow().timestamp())
+        await set_w_none(hass)
+        fake.passage_helper_entity = PASSAGE_HELPER
         assert await async_setup_component(
             hass, "automation",
             {"automation": [{"id": "hytta", "alias": "Hytta auto-lock policy",
@@ -156,6 +215,7 @@ async def policy(hass: HomeAssistant, fake: FakeTTLock, hooks, notifications, cl
         await hass.services.async_call("input_select", "select_option", {"entity_id": STATE, "option": "vacant"}, blocking=True)
         await hass.async_block_till_done()
         fake.reset_calls()
+        fake.helper_at_call.clear()
         for calls in hooks.values():
             calls.clear()
         notifications["create"].clear()
@@ -166,3 +226,4 @@ async def policy(hass: HomeAssistant, fake: FakeTTLock, hooks, notifications, cl
     if hass.states.get(AUTOMATION) is not None:
         await hass.services.async_call("automation", "turn_off", {"entity_id": AUTOMATION}, blocking=True)
         await hass.async_block_till_done()
+    assert fake.disarms == 0, "the automation disabled auto-lock (D32 forbids it)"

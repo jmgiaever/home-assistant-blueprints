@@ -3,6 +3,8 @@
 **Status:** approved in conversation 2026-09-15/16, awaiting written review
 **Repo:** `jmgiaever/home-assistant-blueprints` → `automation/cabin_auto_lock.yaml`
 **First instance:** "Hytta" (Joachim's cabin, Giæverhytta site), Home Assistant 2026.8.3 on the LAV918 Pi 5
+**Amended by:** `2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1: occupied = a passage window in the
+lock, auto-lock always armed; replaces D3/D8/D9-guard/D24 — read it before implementing anything from §4).
 
 ## 1. Goal
 

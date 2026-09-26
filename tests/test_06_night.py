@@ -5,11 +5,8 @@ from datetime import datetime
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from .conftest import KITCHEN
-from .fakes import LOCK, FakeTTLock
-
-VACATE = [("lock.lock", {"entity_id": [LOCK]}),
-          ("ttlock.configure_autolock", {"entity_id": [LOCK], "enabled": True, "seconds": 30})]
+from .conftest import KITCHEN, VACATE
+from .fakes import FakeTTLock
 
 
 async def busy_evening(hass: HomeAssistant, fake: FakeTTLock) -> None:

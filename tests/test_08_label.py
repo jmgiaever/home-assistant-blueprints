@@ -1,11 +1,9 @@
 """The optional input_select label: written on change with hooks, never read by the door rules."""
 
-from .conftest import JOACHIM, KITCHEN, STATE
-from .fakes import LOCK, FakeTTLock
+from .conftest import JOACHIM, KITCHEN, STATE, VACATE
+from .fakes import FakeTTLock
 
 MIN = 60
-VACATE = [("lock.lock", {"entity_id": [LOCK]}),
-          ("ttlock.configure_autolock", {"entity_id": [LOCK], "enabled": True, "seconds": 30})]
 
 
 async def test_t19_occupied_on_unlock_then_resting_at_h_with_hooks(hass, fake: FakeTTLock, policy, clock, hooks) -> None:
