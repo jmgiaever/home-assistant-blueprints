@@ -15,3 +15,5 @@ jobs:
       - run: uv run pytest -q
       - run: uv run python scripts/mutation_check.py
         if: hashFiles('scripts/mutation_check.py') != ''
+      - run: uv run python scripts/mutation_check_templates.py
+        if: hashFiles('scripts/mutation_check_templates.py') != ''
