@@ -7,11 +7,13 @@ motion_detected_lights.yaml:
 - `trigger_sensors` and `synced_lights` are replaced in place by the room's values (today's entity ids);
 - `after_wait_actions` and `wait_actions_before_dim` are removed with everything nested under them;
 - `hold_before_dim` and `hold_conditions` are appended.
-Every other line, comments included, is kept.
+Every other line, comments included, is kept. The result is read back and must equal the source's inputs
+minus the removed ones plus the room's values, or the room is refused.
 
-    uv run python scripts/migrate_motion_rooms.py SRC DST [--rooms FILE] [--only KEY ...]
+    uv run python scripts/migrate_motion_rooms.py SRC DST [--rooms FILE] [--only KEY [--only KEY ...]]
 
-reads SRC/<file>, writes DST/<file> and prints a unified diff per room. It never writes to SRC.
+reads SRC/<file> for every room, and only when every room succeeds writes DST/<file> and prints a unified
+diff per room. It never writes to SRC.
 """
 
 from __future__ import annotations
@@ -100,6 +102,13 @@ def _rename(lines: list[str], path_index: int, room: dict) -> None:
             lines[i] = prefix + _render({key: room[key]}, 0)[0]
 
 
+def _load(text: str) -> object:
+    try:
+        return yaml.load(text, Loader=_AnyTagLoader)
+    except yaml.YAMLError as err:
+        raise ValueError(f"not valid YAML: {err}") from err
+
+
 def migrate(text: str, room: dict) -> str:
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -107,6 +116,11 @@ def migrate(text: str, room: dict) -> str:
     paths = [i for i, line in enumerate(lines) if line.strip() == f"path: {BLUEPRINT_FILE}"]
     if len(paths) != 1:
         raise ValueError(f"expected one automation using {BLUEPRINT_FILE}, found {len(paths)}")
+    sources = _find_automations(_load(text))
+    if len(sources) != 1:
+        raise ValueError(f"expected one automation using {BLUEPRINT_FILE}, found {len(sources)} when parsed")
+    before = sources[0]["use_blueprint"].get("input") or {}
+    expected = {k: v for k, v in before.items() if k not in REMOVED} | {k: room[k] for k in REPLACED + ADDED}
     start = next((i for i in range(paths[0] + 1, len(lines)) if lines[i].strip() == "input:"), None)
     if start is None:
         raise ValueError("no `input:` after the blueprint path")
@@ -140,14 +154,12 @@ def migrate(text: str, room: dict) -> str:
     result = "".join(head + kept + render_holds(room, key_indent) + tail + lines[end:])
 
     try:
-        automations = _find_automations(yaml.load(result, Loader=_AnyTagLoader))
-    except yaml.YAMLError as err:
-        raise ValueError(f"the migrated file is not valid YAML: {err}") from err
-    inputs = (automations[0]["use_blueprint"].get("input") or {}) if len(automations) == 1 else {}
+        automations = _find_automations(_load(result))
+    except ValueError as err:
+        raise ValueError(f"the migrated file is {err}") from err
+    inputs = (automations[0]["use_blueprint"].get("input") or {}) if len(automations) == 1 else None
     if (
-        len(automations) != 1
-        or any(key in inputs for key in REMOVED)
-        or any(inputs.get(key) != room[key] for key in ADDED + REPLACED)
+        inputs != expected
         or any(automations[0].get(key) != room[key] for key in RENAMED if key in room)
     ):
         raise ValueError("the migrated file does not read back as intended")
@@ -162,18 +174,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", action="append", default=[])
     args = parser.parse_args(argv)
     rooms: dict[str, dict] = yaml.safe_load(args.rooms.read_text())
+    results: list[tuple[dict, str, str]] = []
     failed = False
     for key, room in rooms.items():
         if args.only and key not in args.only:
             continue
-        source = args.src / room["file"]
         try:
-            before = source.read_text()
-            after = migrate(before, room)
+            before = (args.src / room["file"]).read_text()
+            results.append((room, before, migrate(before, room)))
         except (OSError, ValueError) as err:
             print(f"FAILED {key}: {err}", file=sys.stderr)
             failed = True
-            continue
+    if failed:
+        return 1  # nothing is written unless every room succeeds
+    for room, before, after in results:
         target = args.dst / room["file"]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(after)
@@ -181,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.writelines(difflib.unified_diff(
             shown.splitlines(keepends=True), after.splitlines(keepends=True), f"a/{room['file']}", f"b/{room['file']}"
         ))
-    return 1 if failed else 0
+    return 0
 
 
 if __name__ == "__main__":

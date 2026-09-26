@@ -2,9 +2,11 @@
 until the room is empty and keeps the memory (T6); motion before the dim never reverts a change (T5);
 a memory holding a light outside the room is not restored (D24, Review Focus 4)."""
 
+import pathlib
+
 from homeassistant.core import HomeAssistant
 
-from .conftest import CEILING, LAMP, MEMORY, MEMORY_ID, MOTION, STRIP, current, set_state
+from .conftest import CEILING, DIMMED, LAMP, MEMORY, MEMORY_ID, MOTION, STRIP, current, enter_and_leave, set_state
 from .fakes import FakeLights
 
 
@@ -91,4 +93,33 @@ async def test_review_a_memory_holding_a_light_outside_the_room_is_not_restored(
     lights.calls.clear()
     await set_state(hass, MOTION, "on")
     assert not lights.is_on(STRIP)
-    assert lights.calls_of("turn_on") == [(CEILING, {}), (LAMP, {})]
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness_pct": 100}), (LAMP, {"brightness_pct": 100})]
+
+
+async def test_review_a_memory_whose_lights_are_all_unavailable_is_not_used(
+    hass: HomeAssistant, lights: FakeLights, room, clock
+) -> None:
+    """R9: restoring it would turn nothing on and the run would end with the occupant in the dark."""
+    await leave_a_memory(hass, lights, room, clock, ceiling=150)  # the memory holds the ceiling only
+    lights.set_unavailable(CEILING)
+    lights.calls.clear()
+    await set_state(hass, MOTION, "on")
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness_pct": 100}), (LAMP, {"brightness_pct": 100})]
+    assert lights.is_on(LAMP)
+
+
+async def test_review_after_the_memory_is_lost_the_lights_come_back_at_full_brightness(
+    hass: HomeAssistant, lights: FakeLights, room, clock
+) -> None:
+    """R6: a real dimmer resumes its last level on a plain turn_on, and the last level is the dimmed one."""
+    lights.add(CEILING)
+    lights.add(LAMP, "colour")
+    await room()
+    await enter_and_leave(hass)
+    await clock(61)  # dimmed, then off: DIMMED is what the dimmers remember
+    assert lights.last_level[CEILING] == DIMMED
+    pathlib.Path(hass.config.path("configuration.yaml")).write_text("scene: []\n")  # what the reload re-reads
+    await hass.services.async_call("scene", "reload", blocking=True)  # the UI scene editor does this on every save
+    assert hass.states.get(MEMORY) is None
+    await set_state(hass, MOTION, "on")
+    assert lights.brightness(CEILING) == 255 and lights.brightness(LAMP) == 255

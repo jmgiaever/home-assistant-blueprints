@@ -58,15 +58,16 @@ Switches a room's lights on with motion and off once the room has been quiet for
 or newer.
 
 - **As last left.** When the dim starts, the lights that are on are saved; the next entry into a dark room restores
-  them. Without a saved state (first use, after an HA restart) every light goes on.
+  them. Without a saved state (first use, after an HA restart or a scene reload) every light goes on at full
+  brightness.
 - **Dim, then off.** Two thirds of the delay at full brightness, the last third dimmed. Motion during the dim brings
   the lights back.
 - **A light switched off by hand stays off** until the room has been empty; motion never switches it back on while
   the room is in use.
 - **Holds.** The countdown waits while any hold condition is true (housekeeping, a shower, music), re-checked every
   30 s, never longer than the maximum hold. Coupling open rooms is a condition on the other room's motion sensor.
-- **Never stuck.** One run per room; every loop waits for a real sensor event or a timer. After an HA start or an
-  automation reload, lights left on are switched off after the delay.
+- **Never stuck.** One run per room; every loop waits for a real sensor event or a timer. Lights that are on when
+  HA starts or the automations reload are switched off after the delay.
 
 | Input | Default | Notes |
 |---|---|---|

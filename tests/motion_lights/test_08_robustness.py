@@ -12,6 +12,8 @@ async def test_t14_single_entity_strings_work(hass: HomeAssistant, lights: FakeL
     await room(trigger_sensors=MOTION, synced_lights=CEILING)
     await set_state(hass, MOTION, "on")
     assert lights.is_on(CEILING)
+    await clock(120)
+    assert lights.brightness(CEILING) == 255  # the room is in use as long as the one sensor is on
     await set_state(hass, MOTION, "off")
     await clock(61)
     assert not lights.is_on(CEILING) and current(hass) == 0

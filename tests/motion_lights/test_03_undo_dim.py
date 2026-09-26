@@ -59,7 +59,7 @@ async def test_d23_motion_while_the_dim_is_being_sent_is_not_lost(
     lights.after_call = someone_walks_in
     await clock(41)
     lights.after_call = None
-    await clock(25)  # the dimmed wait saw no new 'on' and timed out at T0 + 60
+    # R7: the check right after the dim sees the sensor on and undoes the dim at once, not after the dimmed wait
     assert lights.brightness(CEILING) == 255 and lights.brightness(LAMP) == 255
     assert current(hass) == 1
 

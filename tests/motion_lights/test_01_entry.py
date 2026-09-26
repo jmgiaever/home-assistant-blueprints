@@ -11,7 +11,7 @@ async def test_t1_motion_in_a_dark_room_turns_every_light_on(hass: HomeAssistant
     lights.add(LAMP, "colour")
     await room()
     await set_state(hass, MOTION, "on")
-    assert lights.calls_of("turn_on") == [(CEILING, {}), (LAMP, {})]
+    assert lights.calls_of("turn_on") == [(CEILING, {"brightness_pct": 100}), (LAMP, {"brightness_pct": 100})]
     assert lights.brightness(CEILING) == 255 and lights.is_on(LAMP)
 
 

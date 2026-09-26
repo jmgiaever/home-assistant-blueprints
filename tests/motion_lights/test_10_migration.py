@@ -62,6 +62,39 @@ def test_only_the_input_block_and_the_automation_name_change(key: str) -> None:
             assert line in after, line
 
 
+STRAY_COMMENT = """\
+automation:
+  - id: 'hallway_motion_active_lights'
+    alias: "Hallway: Motion active lights"
+    use_blueprint:
+      path: motion_detected_lights.yaml
+      input:
+        trigger_sensors:
+          - binary_sensor.hallway_motion_sensor_motion_detection
+          - binary_sensor.hallway_stairway_motion_sensor_motion_detection
+        synced_lights:
+          - light.hallway_ceiling_light
+        illuminance_sensors:
+          - sensor.lux_a
+        after_wait_actions:
+        # a comment at the keys' own indent, inside the block being removed
+          - wait_template: "{{ b }}"
+        delay: 3"""
+
+
+def test_a_comment_inside_a_removed_block_makes_the_script_refuse_rather_than_glue() -> None:
+    """R8: the comment ends the removal early and the rest of the block would attach to `illuminance_sensors`."""
+    with pytest.raises(ValueError, match="does not read back"):
+        migration.migrate(STRAY_COMMENT, ROOMS["hallway"])
+
+
+def test_an_input_the_migration_does_not_touch_is_kept_verbatim() -> None:
+    text = STRAY_COMMENT.replace("        # a comment at the keys' own indent, inside the block being removed\n", "")
+    result = migration.migrate(text, ROOMS["hallway"])
+    inputs = migration._find_automations(yaml.load(result, Loader=migration._AnyTagLoader))[0]["use_blueprint"]["input"]
+    assert inputs["illuminance_sensors"] == ["sensor.lux_a"] and inputs["delay"] == 3
+
+
 def test_a_file_without_the_blueprint_is_refused() -> None:
     with pytest.raises(ValueError, match="expected one automation"):
         migration.migrate("automation: []\n", ROOMS["hallway"])
@@ -84,4 +117,14 @@ def test_the_command_writes_the_new_file_and_prints_the_diff(tmp_path: pathlib.P
 
 def test_the_command_reports_a_missing_file(tmp_path: pathlib.Path, capsys) -> None:
     assert migration.main([str(tmp_path / "src"), str(tmp_path / "dst"), "--only", "kitchen"]) == 1
+    assert "FAILED kitchen" in capsys.readouterr().err
+
+
+def test_the_command_writes_nothing_unless_every_room_succeeds(tmp_path: pathlib.Path, capsys) -> None:
+    """R8: a half-written DST must never be packaged for the deploy."""
+    source = tmp_path / "src" / ROOMS["hallway"]["file"]
+    source.parent.mkdir(parents=True)
+    source.write_text(live("hallway"))  # the kitchen's file is missing
+    assert migration.main([str(tmp_path / "src"), str(tmp_path / "dst"), "--only", "hallway", "--only", "kitchen"]) == 1
+    assert not (tmp_path / "dst").exists()
     assert "FAILED kitchen" in capsys.readouterr().err

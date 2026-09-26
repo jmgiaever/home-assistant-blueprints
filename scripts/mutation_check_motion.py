@@ -63,10 +63,6 @@ MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
     ("turn the lights on at entry when one is already on",
      "alias: \"Entry: dark room\"\n        if: \"{{ lights | select('is_state', 'on') | list | count == 0 }}\"",
      "alias: \"Entry: dark room\"\n        if: \"{{ true }}\""),
-    ("drop the state check after the dimmed wait (D23)",
-     "alias: \"Dimmed: motion?\"\n"
-     "              if: \"{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}\"",
-     "alias: \"Dimmed: motion?\"\n              if: \"{{ wait.trigger is not none }}\""),
     ("turn off every synced light at the end, not only those that are on",
      "          action: light.turn_off\n          target:\n            entity_id: \"{{ lights | select('is_state', 'on') | list }}\"",
      "          action: light.turn_off\n          target:\n            entity_id: \"{{ lights }}\""),
@@ -77,16 +73,16 @@ MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
      "        - variables:\n            outcome: none\n        - alias: \"a. wait until quiet\"",
      "        - alias: \"a. wait until quiet\""),
     ("let a failing light abort the run at entry",
-     "            else:\n              - action: light.turn_on\n                target:\n"
-     "                  entity_id: \"{{ lights }}\"\n                continue_on_error: true\n",
-     "            else:\n              - action: light.turn_on\n                target:\n"
-     "                  entity_id: \"{{ lights }}\"\n"),
+     "                  entity_id: \"{{ lights }}\"\n                data:\n                  brightness_pct: 100\n"
+     "                continue_on_error: true\n",
+     "                  entity_id: \"{{ lights }}\"\n                data:\n                  brightness_pct: 100\n"),
     ("never restore the memory",
-     "{{ saved | count > 0 and saved | reject('in', lights) | list | count == 0 }}",
+     "{{ saved | count > 0 and saved | reject('in', lights) | list | count == 0\n"
+     "                 and saved | select('has_value') | list | count > 0 }}",
      "{{ false }}"),
     ("restore a memory holding lights outside the room (drop D24)",
-     " and saved | reject('in', lights) | list | count == 0 }}",
-     " }}"),
+     " and saved | reject('in', lights) | list | count == 0\n",
+     "\n"),
     ("no start trigger",
      "  - trigger: homeassistant\n    event: start\n    id: start\n",
      ""),
@@ -103,6 +99,18 @@ MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
     ("stay dark in a darker room (lux comparison reversed)",
      "and (lux_values | sum / lux_values | count) > lux_threshold | float }}",
      "and (lux_values | sum / lux_values | count) < lux_threshold | float }}"),
+    ("miss motion that starts while the dim is being sent (drop the dim motion check)",
+     "        - alias: \"Dim: motion?\"\n          if: \"{{ sensors | select('is_state', 'on') | list | count > 0 }}\"",
+     "        - alias: \"Dim: motion?\"\n          if: \"{{ false }}\""),
+    ("take trigger_sensors as given (drop the string normalisation)",
+     "sensors: \"{{ [sensors_input] if sensors_input is string else sensors_input | list }}\"",
+     "sensors: \"{{ sensors_input }}\""),
+    ("restore a memory whose lights are all unavailable (drop the has_value guard)",
+     "\n                 and saved | select('has_value') | list | count > 0 }}",
+     " }}"),
+    ("turn the fallback on without a brightness (a dimmer resumes its dimmed level)",
+     "                data:\n                  brightness_pct: 100\n                continue_on_error: true\n    else:",
+     "                continue_on_error: true\n    else:"),
 ]
 
 

@@ -20,12 +20,14 @@ class FakeLights:
     """Registers light.turn_on / light.turn_off, records every call and applies it to the entity state.
 
     Like Home Assistant, a call for several lights changes every light that answers and raises afterwards
-    if one of them failed.
+    if one of them failed. Like a Z-Wave or Zigbee dimmer, a plain turn_on (no brightness) resumes the level
+    the light had when it was last on.
     """
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.kinds: dict[str, str] = {}
+        self.last_level: dict[str, int] = {}
         self.calls: list[tuple[str, str, dict]] = []
         self.failing: set[str] = set()
         self.after_call: Callable[[str, str, dict], None] | None = None
@@ -44,6 +46,8 @@ class FakeLights:
         attrs: dict[str, Any] = {"supported_color_modes": modes, "color_mode": mode if on else None}
         if kind != "onoff":
             attrs["brightness"] = brightness if on else None  # real HA lights report None while off
+            if on:
+                self.last_level[entity_id] = brightness
         if kind == "colour":
             attrs["color_temp_kelvin"] = color_temp_kelvin if on else None
         self.hass.states.async_set(entity_id, "on" if on else "off", attrs)
@@ -80,7 +84,10 @@ class FakeLights:
                 failed.append(entity_id)
                 continue
             old = self.hass.states.get(entity_id).attributes
-            brightness = data.get("brightness", old.get("brightness") or 255)
+            if "brightness_pct" in data:
+                brightness = round(255 * float(data["brightness_pct"]) / 100)
+            else:
+                brightness = data.get("brightness", old.get("brightness") or self.last_level.get(entity_id, 255))
             kelvin = data.get("color_temp_kelvin", old.get("color_temp_kelvin") or 2700)
             self.set(entity_id, True, int(brightness), int(kelvin))
             self._after("turn_on", entity_id, data)
