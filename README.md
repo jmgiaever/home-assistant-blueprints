@@ -119,8 +119,8 @@ template:
     unique_id: period_of_day
 ```
 
-For the sun's elevation itself as a sensor, enable the sun integration's `sensor.sun_solar_elevation` (disabled by
-default).
+For the sun's elevation itself as a sensor (the old `elevation_on_earth` template sensor), enable the sun integration's
+`sensor.sun_solar_elevation`, which is disabled by default.
 
 Design and decisions: `docs/superpowers/specs/2026-09-25-daylight-level-design.md`.
 
