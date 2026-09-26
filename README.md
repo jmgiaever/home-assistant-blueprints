@@ -59,6 +59,42 @@ overwritten; the lock holds one schedule.
 Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md` and
 `docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1).
 
+## Motion detected lights (`automation/motion_detected_lights.yaml`)
+
+[![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fjmgiaever%2Fhome-assistant-blueprints%2Fblob%2Fmaster%2Fautomation%2Fmotion_detected_lights.yaml)
+
+Switches a room's lights on with motion and off once the room has been quiet for the delay. Home Assistant 2025.4
+or newer.
+
+- **As last left.** When the dim starts, the lights that are on are saved; the next entry into a dark room restores
+  them. Without a saved state (first use, after an HA restart or a scene reload) every light goes on at full
+  brightness.
+- **Dim, then off.** Two thirds of the delay at full brightness, the last third dimmed. Motion during the dim brings
+  the lights back.
+- **A light switched off by hand stays off** until the room has been empty; motion never switches it back on while
+  the room is in use.
+- **Holds.** The countdown waits while any hold condition is true (housekeeping, a shower, music), re-checked every
+  30 s, never longer than the maximum hold. Coupling open rooms is a condition on the other room's motion sensor.
+- **Never stuck.** One run per room; every loop waits for a real sensor event or a timer. Lights that are on when
+  HA starts or the automations reload are switched off after the delay.
+
+| Input | Default | Notes |
+|---|---|---|
+| Trigger sensors | required | motion, door; the room is in use while any is on |
+| Lights | required | |
+| Lux sensors / threshold | none / -1 | checked only when motion starts in a dark room; -1 = off |
+| Dim to | 0.3 | fraction of each light's own brightness; 0 or 1 = no dim |
+| Delay | 3 min | from quiet (and the end of any hold) to off |
+| Hold while | none | conditions; any true = hold |
+| Hold at full brightness | on | off = dim first, then hold dimmed |
+| Maximum hold | 60 min | |
+
+Upgrading from the 2023 version: `after_wait_actions` and `wait_actions_before_dim` are gone. Express each wait as a
+hold condition (for example `input_boolean.housekeeping_mode` is `on`) and set *Hold at full brightness* to what
+`wait_actions_before_dim` was.
+
+Design and decisions: `docs/superpowers/specs/2026-09-25-motion-detected-lights-design.md`.
+
 ## Daylight level (`template/daylight_level.yaml`)
 
 [![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fjmgiaever%2Fhome-assistant-blueprints%2Fblob%2Fmaster%2Ftemplate%2Fdaylight_level.yaml)
@@ -138,6 +174,7 @@ For the sun's elevation itself as a sensor (the old `elevation_on_earth` templat
 
 Design and decisions: `docs/superpowers/specs/2026-09-25-daylight-level-design.md`.
 
+
 ## Development
 
 ```
@@ -151,5 +188,5 @@ Tests run a real Home Assistant core pinned to the version on the target install
 
 ## Other blueprints
 
-`automation/motion_detected_lights.yaml`, `automation/lights_turned_on_by.yaml`, `automation/cast_lovelace_on_motion.yaml`,
+`automation/lights_turned_on_by.yaml`, `automation/cast_lovelace_on_motion.yaml`,
 `script/notify_user.yaml`, `script/create_device_class_groups.yaml` — older, undocumented.
