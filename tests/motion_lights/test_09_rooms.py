@@ -48,6 +48,14 @@ def test_t17_every_live_automation_is_covered() -> None:
         assert automation_of(key) == f"automation.{key}_motion_active_lights"
 
 
+def test_t17_the_hold_positions_are_the_ones_chosen() -> None:
+    """D19/D25: the other tests derive their expectation from rooms.yaml, so the choices are pinned here."""
+    assert {key: cfg["hold_before_dim"] for key, cfg in ROOMS.items()} == {
+        "hallway": True, "living_room": True, "laundry_room": True, "master_bathroom": True,
+        "dining_room": False, "kitchen": False, "entrance_hall": False,
+    }
+
+
 @pytest.mark.parametrize("key", sorted(ROOMS))
 async def test_t17_each_room_holds_while_housekeeping_mode_is_on(
     hass: HomeAssistant, lights: FakeLights, room, clock, key: str
