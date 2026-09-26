@@ -87,7 +87,8 @@ day: `astronomical`, `nautical`, `civil` or `none`).
 The sun counts as risen by the almanac rule, its top edge above the horizon, which gives the published dates (Tromsø:
 polar night 28 Nov – 14 Jan). Home Assistant's own sunrise calculation reports no sunrise on about five more days at
 each end of the polar night, so on those days a `sun` sunrise trigger does not fire although this sensor says the sun
-rises.
+rises. Just south of the Arctic Circle (about 66.3°–67.4° N) the level never reaches `polar_night`, yet Home
+Assistant reports no sunrise for weeks: at Bodø from 7 Dec to 6 Jan.
 
 Template blueprints are used from YAML:
 
@@ -102,6 +103,9 @@ template:
 If `template:` is new in your configuration, restart Home Assistant once; later changes need only Developer tools →
 YAML → Template entities.
 
+If the import button does not offer template blueprints in your version, copy the file into
+`config/blueprints/template/jmgiaever/` by hand.
+
 ## Period of day (`template/period_of_day.yaml`)
 
 [![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fjmgiaever%2Fhome-assistant-blueprints%2Fblob%2Fmaster%2Ftemplate%2Fperiod_of_day.yaml)
@@ -110,6 +114,16 @@ The sun's current part of the day from `sun.sun`: `day`, `sunrise`/`sunset` (civ
 (nautical and astronomical twilight) and `night`, with the attributes `twilight` (`day`, `civil`, `nautical`,
 `astronomical`, `night`) and `dusk_dawn` (the deepest dusk the sun is below right now). `day` uses the same almanac
 edge as the daylight level, so on a polar-night day it never shows `day`.
+
+| State | `sun.sun` elevation |
+|---|---|
+| `day` | above −0.44° (the sun's top edge above the horizon) |
+| `sunrise` / `sunset` | −0.44° … −6° (civil twilight), rising / setting |
+| `dawn` / `dusk` | −6° … −18° (nautical and astronomical twilight), rising / setting |
+| `night` | below −18° |
+
+`twilight` names the band (`day`, `civil`, `nautical`, `astronomical`, `night`); `dusk_dawn` names the deepest dusk
+the sun is below right now (`astronomical`, `nautical`, `civil`, `none`).
 
 ```yaml
 template:

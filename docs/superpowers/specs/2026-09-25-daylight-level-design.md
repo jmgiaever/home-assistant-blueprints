@@ -194,7 +194,7 @@ days the level is ≥ 1; the only disagreement is a peak within about 0.001° of
 `daylight_level` is recalculated every hour on the hour (so the new day lands at 00:00 local, or at 01:00 where a DST
 change skips midnight, D25), at HA start, after `template.reload`, and when `zone.home`'s latitude or longitude
 changes. After a restart it shows the restored value until the `start` trigger recalculates it
-(seconds). `period_of_day` re-renders on every `sun.sun` change.
+(normally seconds; at most an hour, §11). `period_of_day` re-renders on every `sun.sun` change.
 
 ### 4.5 Worked examples (astral 2.2, final rules)
 
@@ -444,6 +444,11 @@ recomputed under the almanac rule (dates only; the first-draft dates in §2.3 us
 - Terrain is ignored: a mountain can hide a sun that is "up" by the almanac.
 - HA's sunrise trigger and `next_rising` disagree with the level on about five days at each end of the polar night
   (D23); `sun.sun`'s `above_horizon` state uses yet another edge (§2.1).
+- Just south of the Arctic Circle (about 66.3°–67.4° N) the level never reaches `polar_night`, yet Home Assistant
+  reports no sunrise for weeks: at Bodø from 7 Dec to 6 Jan (§2.4).
+- If the template integration finishes its setup after `EVENT_HOMEASSISTANT_STARTED`, the `start` trigger never
+  fires (`homeassistant/components/homeassistant/triggers/homeassistant.py:66-68`); the hourly trigger then
+  recalculates within the hour.
 - The level describes the solar day around local noon; darkness at a given moment is `period_of_day`'s job.
 - The NOAA series is the one astral uses and is accurate for roughly 1800–2100.
 - Possible later inputs: a zone other than `zone.home`; lowering `min_version` after testing older cores.
