@@ -155,6 +155,33 @@ actions:
             outcome: none
         - alias: "a. wait until quiet"
           wait_template: "{{ sensors | select('is_state', 'on') | list | count == 0 }}"
+        - alias: "b. hold at full brightness"
+          if: "{{ hold_before_dim | bool(true) }}"
+          then: &hold
+            - variables:
+                hold_until: "{{ now().timestamp() + max_hold_minutes | float(60) * 60 }}"
+            - alias: "Hold"
+              repeat:
+                while:
+                  - alias: "Hold: no motion, not capped"
+                    condition: template
+                    value_template: "{{ outcome == 'none' and now().timestamp() < hold_until }}"
+                  - alias: "Hold: any hold condition"
+                    condition: or
+                    conditions: !input hold_conditions
+                sequence:
+                  - wait_for_trigger:
+                      - trigger: state
+                        entity_id: !input trigger_sensors
+                        to: "on"
+                    timeout: 30
+                  - alias: "Hold: motion?"
+                    if: "{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}"
+                    then:
+                      - variables:
+                          outcome: motion
+        - condition: template
+          value_template: "{{ outcome == 'none' }}"
         - alias: "c. pre-dim wait"
           wait_for_trigger:
             - trigger: state
@@ -199,6 +226,9 @@ actions:
                   entity_id: "{{ repeat.item }}"
                 data:
                   brightness: "{{ [1, (pre_dim_levels[repeat.item] * dim_percentage | float) | round(0) | int] | max }}"
+        - alias: "g. hold dimmed"
+          if: "{{ not (hold_before_dim | bool(true)) }}"
+          then: *hold
         - alias: "h. dimmed wait"
           if: "{{ outcome == 'none' }}"
           then:
