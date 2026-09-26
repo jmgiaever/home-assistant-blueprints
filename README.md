@@ -59,12 +59,78 @@ overwritten; the lock holds one schedule.
 Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md` and
 `docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1).
 
+## Daylight level (`template/daylight_level.yaml`)
+
+[![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fjmgiaever%2Fhome-assistant-blueprints%2Fblob%2Fmaster%2Ftemplate%2Fdaylight_level.yaml)
+
+One value per day saying how light or dark it gets at Home Assistant's location: midnight sun and polar night in
+the Arctic, and how dark the night gets further south. It is calculated from the date and the home location, so it
+needs no sensors, and is recalculated every hour on the hour, at start-up and when the location changes. Requires
+Home Assistant 2026.8 or newer.
+
+| State | `level` | The day |
+|---|---|---|
+| `midnight_sun` | −4 | the sun never sets |
+| `no_dusk` | −3 | the sun sets, but it stays twilight all night |
+| `civil_dusk` | −2 | the night gets no darker than civil dusk (−6° … −12°) |
+| `nautical_dusk` | −1 | no darker than nautical dusk (−12° … −18°) |
+| `astronomical_dusk` | 0 | a full night |
+| `polar_night` | 1 | the sun never rises; civil twilight at noon |
+| `civil_polar_night` | 2 | nautical twilight at best |
+| `nautical_polar_night` | 3 | astronomical twilight at best |
+| `astronomical_polar_night` | 4 | dark all day |
+
+Attributes: `level`, `peak_elevation` and `low_elevation` (the day's highest and lowest sun elevation, rounded like
+`sun.sun`), `polar_night` (the polar class alone, `none` when the sun rises) and `dusk_dawn` (the deepest dusk of the
+day: `astronomical`, `nautical`, `civil` or `none`).
+
+The sun counts as risen by the almanac rule, its top edge above the horizon, which gives the published dates (Tromsø:
+polar night 28 Nov – 14 Jan). Home Assistant's own sunrise calculation reports no sunrise on about five more days at
+each end of the polar night, so on those days a `sun` sunrise trigger does not fire although this sensor says the sun
+rises.
+
+Template blueprints are used from YAML:
+
+```yaml
+template:
+  - use_blueprint:
+      path: jmgiaever/daylight_level.yaml
+    name: Daylight level
+    unique_id: daylight_level
+```
+
+If `template:` is new in your configuration, restart Home Assistant once; later changes need only Developer tools →
+YAML → Template entities.
+
+## Period of day (`template/period_of_day.yaml`)
+
+[![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fjmgiaever%2Fhome-assistant-blueprints%2Fblob%2Fmaster%2Ftemplate%2Fperiod_of_day.yaml)
+
+The sun's current part of the day from `sun.sun`: `day`, `sunrise`/`sunset` (civil twilight), `dawn`/`dusk`
+(nautical and astronomical twilight) and `night`, with the attributes `twilight` (`day`, `civil`, `nautical`,
+`astronomical`, `night`) and `dusk_dawn` (the deepest dusk the sun is below right now). `day` uses the same almanac
+edge as the daylight level, so on a polar-night day it never shows `day`.
+
+```yaml
+template:
+  - use_blueprint:
+      path: jmgiaever/period_of_day.yaml
+    name: Period of day
+    unique_id: period_of_day
+```
+
+For the sun's elevation itself as a sensor, enable the sun integration's `sensor.sun_solar_elevation` (disabled by
+default).
+
+Design and decisions: `docs/superpowers/specs/2026-09-25-daylight-level-design.md`.
+
 ## Development
 
 ```
 uv sync --group dev
 uv run pytest -q
 uv run python scripts/mutation_check.py
+uv run python scripts/mutation_check_templates.py
 ```
 
 Tests run a real Home Assistant core pinned to the version on the target installation (see `pyproject.toml`).
