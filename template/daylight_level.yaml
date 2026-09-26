@@ -45,7 +45,9 @@ variables:
     {%- if not location_ok -%}{{ {} }}{%- else -%}
     {%- set day = now().strftime('%Y-%m-%d') -%}
     {%- set noon0 = as_timestamp(day ~ 'T12:00:00+00:00') - 240 * lon -%}
-    {%- set midnight0 = as_timestamp(day ~ 'T00:00:00+00:00') - 240 * lon -%}
+    {#- the solar noon that falls on the local date: shift a day where the zone is far from the longitude's mean solar time (Chukotka east of 180°, Tonga, the Line Islands) -#}
+    {%- set noon0 = noon0 + 86400 if (noon0 | timestamp_custom('%Y-%m-%d')) < day else noon0 - 86400 if (noon0 | timestamp_custom('%Y-%m-%d')) > day else noon0 -%}
+    {%- set midnight0 = noon0 - 43200 -%}
     {%- set out = namespace(elevations=[], geometric=[]) -%}
     {%- for t0 in [noon0, midnight0, midnight0 + 86400] -%}
     {%- set s = namespace(t=t0, dec=0.0) -%}

@@ -42,6 +42,10 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     (LEVEL, "UTC date instead of local",
      "{%- set day = now().strftime('%Y-%m-%d') -%}",
      "{%- set day = utcnow().strftime('%Y-%m-%d') -%}"),
+    (LEVEL, "drop the date-line shift",
+     "{%- set noon0 = noon0 + 86400 if (noon0 | timestamp_custom('%Y-%m-%d')) < day else noon0 - 86400 if "
+     "(noon0 | timestamp_custom('%Y-%m-%d')) > day else noon0 -%}",
+     ""),
     (LEVEL, "drop the hourly trigger",
      "  - trigger: time_pattern\n    minutes: 0\n",
      ""),

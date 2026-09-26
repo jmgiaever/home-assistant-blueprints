@@ -16,6 +16,8 @@ from .template_helpers import LEVEL, recalc, set_location, setup_templates, unlo
 UTQIAGVIK = (71.29, -156.79)   # Alaska: west of Greenwich, polar night mid-November to late January
 SANTIAGO = (-33.45, -70.67)    # America/Santiago: DST starts 2026-09-06 at 00:00, the clock jumps to 01:00
 MCMURDO = (-77.85, 166.67)     # Pacific/Auckland time: the local date runs ahead of UTC
+EGVEKINOT = (66.32, -179.12)   # Chukotka, Asia/Anadyr (UTC+12) but west of 180°: the zone is ~24 h from the
+                               # longitude's mean solar time
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +45,22 @@ async def test_west_of_greenwich_every_day_of_2026(hass: HomeAssistant, freezer)
     date = dt.date(2026, 1, 1)
     while date.year == 2026:
         got = await at_noon(hass, freezer, date)
-        if differs(got, oracle.day(*UTQIAGVIK, date)):
+        if differs(got, oracle.day(*UTQIAGVIK, date, tz="America/Anchorage")):
+            wrong.append((date.isoformat(), got))
+        date += dt.timedelta(days=1)
+    assert wrong == [], wrong[:2]
+
+
+async def test_east_of_the_date_line_every_day_of_2026(hass: HomeAssistant, freezer) -> None:
+    """Chukotka is west of 180° but ~24 h ahead of Greenwich (D26): the solar noon computed from the UTC date lands
+    on local D+1 unless it is shifted back a day."""
+    await set_location(hass, *EGVEKINOT, tz="Asia/Anadyr")
+    await setup_templates(hass, "daylight_level")
+    wrong = []
+    date = dt.date(2026, 1, 1)
+    while date.year == 2026:
+        got = await at_noon(hass, freezer, date)
+        if differs(got, oracle.day(*EGVEKINOT, date, tz="Asia/Anadyr")):
             wrong.append((date.isoformat(), got))
         date += dt.timedelta(days=1)
     assert wrong == [], wrong[:2]
@@ -79,13 +96,15 @@ async def test_dst_change_that_skips_local_midnight(hass: HomeAssistant, freezer
     freezer.move_to(dt.datetime(2026, 9, 5, 23, 59, 30, tzinfo=tz))   # before set-up: triggers schedule from here
     await setup_templates(hass, "daylight_level")
     await recalc(hass)
-    assert hass.states.get(LEVEL).attributes["peak_elevation"] == oracle.day(*SANTIAGO, dt.date(2026, 9, 5)).peak
+    assert hass.states.get(LEVEL).attributes["peak_elevation"] == oracle.day(
+        *SANTIAGO, dt.date(2026, 9, 5), tz="America/Santiago").peak
     first_minute = dt.datetime(2026, 9, 6, 1, 0, 30, tzinfo=tz)   # 04:00:30 UTC: the first local minute of the day
     assert first_minute.utcoffset() == dt.timedelta(hours=-3)
     freezer.move_to(first_minute)
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    assert hass.states.get(LEVEL).attributes["peak_elevation"] == oracle.day(*SANTIAGO, dt.date(2026, 9, 6)).peak
+    assert hass.states.get(LEVEL).attributes["peak_elevation"] == oracle.day(
+        *SANTIAGO, dt.date(2026, 9, 6), tz="America/Santiago").peak
 
 
 async def test_local_date_in_a_far_east_time_zone(hass: HomeAssistant, freezer) -> None:
@@ -98,4 +117,5 @@ async def test_local_date_in_a_far_east_time_zone(hass: HomeAssistant, freezer) 
     freezer.move_to(dt.datetime(2026, 3, 11, 0, 0, 30, tzinfo=tz))
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    assert hass.states.get(LEVEL).attributes["peak_elevation"] == oracle.day(*MCMURDO, dt.date(2026, 3, 11)).peak
+    assert hass.states.get(LEVEL).attributes["peak_elevation"] == oracle.day(
+        *MCMURDO, dt.date(2026, 3, 11), tz="Pacific/Auckland").peak
