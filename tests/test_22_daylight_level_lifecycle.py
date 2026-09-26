@@ -92,6 +92,21 @@ async def test_d4_location_change_recalculates(hass: HomeAssistant, freezer) -> 
     assert (s.state, s.attributes["peak_elevation"]) == ("astronomical_dusk", want.peak)
 
 
+async def test_d4_longitude_only_change_recalculates(hass: HomeAssistant, freezer) -> None:
+    """Isolates the longitude trigger from the latitude one (plan Task 4 Review Focus): near the equinox a 12-hour
+    shift of solar noon moves the declination-driven peak by ~0.2°, so a longitude-only change must be seen."""
+    await set_location(hass, 69.65, 18.96)
+    await setup_templates(hass, "daylight_level")
+    freezer.move_to(local(dt.date(2026, 3, 20)))
+    await recalc(hass)
+    before = hass.states.get(LEVEL).attributes["peak_elevation"]
+    await hass.config.async_update(longitude=-156.0)   # latitude unchanged
+    await hass.async_block_till_done()
+    after = hass.states.get(LEVEL).attributes["peak_elevation"]
+    assert after == oracle.day(69.65, -156.0, dt.date(2026, 3, 20)).peak
+    assert after != before
+
+
 async def test_d4_template_reload_recalculates_at_once(hass: HomeAssistant, freezer) -> None:
     config_file = hass.config.path("configuration.yaml")
     with open(config_file, "w") as f:

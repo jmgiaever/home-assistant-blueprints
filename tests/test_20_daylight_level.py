@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -169,7 +170,9 @@ async def test_d2_midnight_sun_starts_at_the_almanac_horizon(hass: HomeAssistant
 # ---- D4 (first half): no location ----
 
 
-async def test_d4_unavailable_without_zone_home(hass: HomeAssistant) -> None:
+async def test_d4_unavailable_without_zone_home(hass: HomeAssistant, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
     await setup_templates(hass, "daylight_level", zone=False)
     await recalc(hass)
     assert hass.states.get(LEVEL).state == "unavailable"
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
