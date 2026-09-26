@@ -14,15 +14,27 @@ blueprint:
     deepest dusk of the day: `astronomical`, `nautical`, `civil` or `none`).
 
     The sun rises or sets by the almanac rule: its top edge at the horizon, a geometric centre elevation of −0.833°
-    (published polar-night and midnight-sun dates). Recalculated after a template reload.
+    (published polar-night and midnight-sun dates). Recalculated every hour on the hour (so the new day starts at
+    00:00 local), at start-up, after a template reload and when the home location changes.
   domain: template
   source_url: https://github.com/jmgiaever/home-assistant-blueprints/blob/master/template/daylight_level.yaml
   author: jmgiaever
   homeassistant:
     min_version: 2026.8.0
 triggers:
+  # Every hour on the hour, so the new date lands at 00:00 local, or at 01:00 where a DST change skips midnight
+  - trigger: time_pattern
+    minutes: 0
+  - trigger: homeassistant
+    event: start
   - trigger: event
     event_type: event_template_reloaded
+  - trigger: state
+    entity_id: zone.home
+    attribute: latitude
+  - trigger: state
+    entity_id: zone.home
+    attribute: longitude
 variables:
   lat: "{{ state_attr('zone.home', 'latitude') }}"
   lon: "{{ state_attr('zone.home', 'longitude') }}"
