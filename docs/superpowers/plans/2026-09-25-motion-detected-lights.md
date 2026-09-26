@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-motion-detected-lights-design.md` — read it first. F1–F12, D1–D24, T1–T18, V1–V5 and A1–A9 below refer to it. **Appendix A** of this plan is the finished blueprint; Tasks 1–8 build it step by step.
 
-**How this plan was checked (2026-09-25):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8, applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (84 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 21 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
+**How this plan was checked (2026-09-25):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8, applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (84 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 22 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
 
 ## Global Constraints
 
@@ -55,7 +55,7 @@ Inputs the spec implies but does not test, most likely first; each has its test 
 | `tests/motion_lights/test_09_rooms.py` | T17 on the real room inputs. |
 | `scripts/migrate_motion_rooms.py`, `tests/motion_lights/test_10_migration.py` | Rewrites the room files at deploy; tested on the live files. |
 | `tests/motion_lights/rooms_live/<key>.yaml`, `<key>.migrated.yaml` | The seven live room files as fetched on 2026-09-26 and what the deploy must write: the exact deploy diffs, reviewable in git. |
-| `scripts/mutation_check_motion.py` | 21 mutations of the blueprint; the suite must go red on each. |
+| `scripts/mutation_check_motion.py` | 22 mutations of the blueprint (one swaps two anchors at once); the suite must go red on each. |
 | `.github/workflows/test.yml` | Adds the motion mutation step and a job timeout. |
 | `README.md` | A section for this blueprint. |
 
@@ -429,7 +429,7 @@ async def test_t7_a_light_already_on_is_left_alone(hass: HomeAssistant, lights: 
 - [ ] **Step 4: Run them against the 2023 blueprint and see them fail**
 
 Run: `uv run pytest tests/motion_lights -q`
-Expected: FAIL — `test_blueprint_loads_in_single_mode` (the old blueprint is `mode: restart`) and `test_t1_…` (the old run never switches a light on in the test core). `test_fake_lights_mirror_service_calls` and `test_t7_…` pass already (*guard*: T7 is proven by mutation 9 in Task 11).
+Expected: FAIL — `test_blueprint_loads_in_single_mode` (the old blueprint is `mode: restart`) and `test_t1_…` (the old run never switches a light on in the test core). `test_fake_lights_mirror_service_calls` and `test_t7_…` pass already (*guard*: T7 is proven by mutation 10 in Task 11).
 
 - [ ] **Step 5: Replace the blueprint with the skeleton**
 
@@ -1160,7 +1160,7 @@ async def test_review_a_memory_holding_a_light_outside_the_room_is_not_restored(
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `uv run pytest tests/motion_lights/test_04_memory.py -q`
-Expected: 3 failed (`test_t4_…` ×2: the entry turns every light on; `test_t6_…`: the run is still active 41 s after the room fell quiet, because without step d an empty snapshot is skipped with a warning and the dimmed wait still runs). `test_t5_…` and `test_review_…` pass already (*guards*: mutations 8 and 16 prove them).
+Expected: 3 failed (`test_t4_…` ×2: the entry turns every light on; `test_t6_…`: the run is still active 41 s after the room fell quiet, because without step d an empty snapshot is skipped with a warning and the dimmed wait still runs). `test_t5_…` and `test_review_…` pass already (*guards*: mutations 9 and 17 prove them).
 
 - [ ] **Step 3: Implement**
 
@@ -1302,7 +1302,7 @@ async def test_t8_a_lit_room_ignores_lux_and_still_switches_off(
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `uv run pytest tests/motion_lights/test_05_lux.py -q`
-Expected: 1 failed (`test_t8_a_bright_room_stays_dark_and_the_run_ends`). The others pass already (*guards*: they pin that lux never blocks a darker room, an unreadable sensor, `-1`, or a lit room; mutations 4 and 21 prove the filter and the comparison).
+Expected: 1 failed (`test_t8_a_bright_room_stays_dark_and_the_run_ends`). The others pass already (*guards*: they pin that lux never blocks a darker room, an unreadable sensor, `-1`, or a lit room; mutations 4 and 22 prove the filter and the comparison).
 
 - [ ] **Step 3: Implement**
 
@@ -2565,7 +2565,8 @@ git commit -m "feat(motion-detected-lights): script that migrates the room files
 #!/usr/bin/env python3
 """Mutation check for automation/motion_detected_lights.yaml (spec §7).
 
-Each mutation is (name, anchor, replacement). The anchor must occur exactly once in the blueprint. The
+Each mutation is (name, anchor, replacement); anchor and replacement may also be tuples of the same length,
+applied simultaneously (so two anchors can swap). Every anchor must occur exactly once in the blueprint. The
 mutated blueprint is written to a temp copy of the repo and tests/motion_lights must go red. A suite run
 that exceeds TIMEOUT counts as red: a mutation that makes the cycle spin may hang it.
 """
@@ -2582,7 +2583,9 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 BLUEPRINT = REPO / "automation" / "motion_detected_lights.yaml"
 TIMEOUT = 300
 
-MUTATIONS: list[tuple[str, str, str]] = [
+Anchor = str | tuple[str, ...]
+
+MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
     ("dim lights without a brightness (drop the numeric-brightness filter)",
      " if s.attributes.brightness is defined and s.attributes.brightness is number %}",
      " if s.attributes.brightness is defined %}"),
@@ -2604,6 +2607,9 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("never hold dimmed",
      "if: \"{{ not (hold_before_dim | bool(true)) }}\"",
      "if: \"{{ false }}\""),
+    ("swap the two hold positions",
+     ("if: \"{{ hold_before_dim | bool(true) }}\"", "if: \"{{ not (hold_before_dim | bool(true)) }}\""),
+     ("if: \"{{ not (hold_before_dim | bool(true)) }}\"", "if: \"{{ hold_before_dim | bool(true) }}\"")),
     ("restore the memory on motion before the dim",
      "        - alias: \"Pre-dim: motion?\"\n"
      "          if: \"{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}\"\n"
@@ -2664,6 +2670,22 @@ MUTATIONS: list[tuple[str, str, str]] = [
 ]
 
 
+def pairs_of(anchor: Anchor, replacement: Anchor) -> tuple[tuple[str, str], ...]:
+    if isinstance(anchor, tuple) and isinstance(replacement, tuple):
+        return tuple(zip(anchor, replacement, strict=True))
+    assert isinstance(anchor, str) and isinstance(replacement, str)
+    return ((anchor, replacement),)
+
+
+def mutate(text: str, pairs: tuple[tuple[str, str], ...]) -> str:
+    """Replace every anchor at once (through placeholders), so two anchors can trade places."""
+    for i, (anchor, _) in enumerate(pairs):
+        text = text.replace(anchor, f"\0{i}\0")
+    for i, (_, replacement) in enumerate(pairs):
+        text = text.replace(f"\0{i}\0", replacement)
+    return text
+
+
 def run_suite(repo_copy: pathlib.Path) -> str:
     try:
         rc = subprocess.run(
@@ -2686,11 +2708,12 @@ def main() -> int:
             print("the unmutated suite is not green; fix it before checking mutations")
             return 1
         for name, anchor, replacement in MUTATIONS:
-            count = original.count(anchor)
-            if count != 1:
-                problems.append(f"ANCHOR   {name}: found {count} times, expected once (list drifted)")
+            pairs = pairs_of(anchor, replacement)
+            counts = [original.count(a) for a, _ in pairs]
+            if any(count != 1 for count in counts):
+                problems.append(f"ANCHOR   {name}: found {counts} times, expected once each (list drifted)")
                 continue
-            target.write_text(original.replace(anchor, replacement))
+            target.write_text(mutate(original, pairs))
             status = run_suite(copy)
             print(f"{status:17s} {name}")
             if status == "SURVIVED":
@@ -2709,8 +2732,8 @@ if __name__ == "__main__":
 
 - [ ] **Step 2: Run it**
 
-Run: `uv run python scripts/mutation_check_motion.py` (about 10 minutes)
-Expected: 21 lines starting with `killed`, then `all 21 mutations killed`. An `ANCHOR` line means the blueprint differs from Appendix A; a `SURVIVED` line means a test is missing. Either way, stop and report.
+Run: `uv run python scripts/mutation_check_motion.py` (about 15 minutes)
+Expected: 22 lines starting with `killed`, then `all 22 mutations killed`. An `ANCHOR` line means the blueprint differs from Appendix A; a `SURVIVED` line means a test is missing. Either way, stop and report. The list includes the swap of the two hold positions that spec §7 asks for (added after the Task 11 review, ruling R5; two anchors are replaced at once through placeholders) as well as the two single-position disables.
 
 - [ ] **Step 3: Add it to CI**
 
@@ -2780,7 +2803,7 @@ git commit -m "chore(motion-detected-lights): mutation check, CI step, README se
 
 Run: `uv run pytest -q` → Expected: all pass (154 cabin + 84 motion).
 Run: `uv run ruff check .` → Expected: no findings.
-Run: `uv run python scripts/mutation_check_motion.py` → Expected: `all 21 mutations killed`.
+Run: `uv run python scripts/mutation_check_motion.py` → Expected: `all 22 mutations killed`.
 
 - [ ] **Step 2: The motion suite on HA 2026.9.3 (the home instance's version), in a throwaway environment**
 
