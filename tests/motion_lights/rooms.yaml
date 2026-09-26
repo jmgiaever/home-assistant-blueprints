@@ -1,0 +1,114 @@
+# The seven home automations after the migration (spec §8 step 3, D19, D25).
+#
+# `file` is relative to /var/snap/home-assistant-snap/current on the home instance. At deploy,
+# scripts/migrate_motion_rooms.py sets id/alias (where they differ), replaces trigger_sensors and
+# synced_lights, removes after_wait_actions and wait_actions_before_dim, and appends hold_before_dim and
+# hold_conditions; every other input and comment in the file stays as it is. The entity ids are the ones
+# in the entity registry on 2026-09-26; the 2024 files still name five lights and a sensor that no longer
+# exist (spec §2). tests/motion_lights/test_09_rooms.py runs every room.
+hallway:
+  file: setup/public/Hallway/hallway_lights.yaml
+  id: hallway_motion_active_lights
+  alias: "Hallway: Motion active lights"
+  trigger_sensors:
+    - binary_sensor.hallway_motion_sensor_motion_detection
+    - binary_sensor.hallway_stairway_motion_sensor_motion_detection
+  synced_lights:
+    - light.hallway_ceiling_light
+  hold_before_dim: true
+  hold_conditions:
+    - condition: state
+      entity_id: input_boolean.housekeeping_mode
+      state: "on"
+dining_room:  # was "Inner living room" (renamed, D25); the file keeps its path
+  file: setup/public/Inner living room/inner_living_room_lights.yaml
+  id: dining_room_motion_active_lights
+  alias: "Dining room: Motion active lights"
+  trigger_sensors:
+    - binary_sensor.dining_room_motion_sensor_motion_detection
+  synced_lights:
+    - light.dining_room_chandelier_light
+  hold_before_dim: false
+  hold_conditions:
+    - condition: state
+      entity_id: input_boolean.housekeeping_mode
+      state: "on"
+    - condition: state
+      entity_id: binary_sensor.living_room_motion_sensor_motion_detection
+      state: "on"
+living_room:
+  file: setup/public/Living room/living_room_lights.yaml
+  id: living_room_motion_active_lights
+  alias: "Living room: Motion active lights"
+  trigger_sensors:
+    - binary_sensor.living_room_motion_sensor_motion_detection
+  synced_lights:
+    - light.living_room_chandelier_light
+  hold_before_dim: true
+  hold_conditions:
+    - condition: state
+      entity_id: input_boolean.housekeeping_mode
+      state: "on"
+    - condition: state
+      entity_id: binary_sensor.dining_room_motion_sensor_motion_detection
+      state: "on"
+laundry_room:
+  file: setup/public/Laundry room/laundry_room_lights.yaml
+  id: laundry_room_motion_active_lights
+  alias: "Laundry room: Motion active lights"
+  trigger_sensors:
+    - binary_sensor.laundry_room_motion_sensor_motion_detection
+  synced_lights:
+    - light.laundry_room_ceiling_light
+  hold_before_dim: true
+  hold_conditions:
+    - condition: state
+      entity_id: input_boolean.housekeeping_mode
+      state: "on"
+master_bathroom:
+  file: setup/public/Master bathroom/master_bathroom_lights.yaml
+  id: master_bathroom_motion_active_lights
+  alias: "Master bathroom: Motion active lights"
+  trigger_sensors:
+    - binary_sensor.master_bathroom_motion_sensor_motion_detection
+  synced_lights:
+    - light.master_bathroom_ceiling_lights
+  hold_before_dim: true
+  hold_conditions:
+    - condition: state
+      entity_id: input_boolean.housekeeping_mode
+      state: "on"
+    - condition: template  # 60 % is a guess: 40-54 % over 10 days without a shower (V6)
+      value_template: "{{ states('sensor.master_bathroom_motion_sensor_humidity') | float(0) > 60 }}"
+    - condition: state
+      entity_id: media_player.master_bathroom_speaker
+      state: playing
+kitchen:
+  file: setup/public/Kitchen/kitchen_lights.yaml
+  id: kitchen_motion_active_lights
+  alias: "Kitchen: Motion active lights"
+  trigger_sensors:
+    - binary_sensor.kitchen_motion_sensor_motion_detection
+  synced_lights:
+    - light.kitchen_counter_lights
+    - light.kitchen_dining_table_light
+    - light.kitchen_stairway_lights
+  hold_before_dim: false
+  hold_conditions:
+    - condition: state
+      entity_id: input_boolean.housekeeping_mode
+      state: "on"
+entrance_hall:
+  file: setup/public/Entrance/hall_lights.yaml
+  id: entrance_hall_motion_active_lights
+  alias: "Entrance - Hall: Motion active lights"
+  trigger_sensors:
+    - binary_sensor.entrance_motion_sensor_motion_detection
+    - binary_sensor.entrance_door_sensor_window_door_is_open
+  synced_lights:
+    - light.entrance_ceiling_light
+  hold_before_dim: false
+  hold_conditions:
+    - condition: state
+      entity_id: input_boolean.housekeeping_mode
+      state: "on"
