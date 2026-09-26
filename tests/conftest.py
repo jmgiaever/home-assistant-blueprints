@@ -104,6 +104,11 @@ def hass_config_dir(hass_tmp_config_dir: str) -> str:
     dest = pathlib.Path(hass_tmp_config_dir) / "blueprints" / "automation" / "jmgiaever"
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy(BLUEPRINT, dest / "cabin_auto_lock.yaml")
+    # The template blueprints (tests/test_2x_*), where HA looks for domain: template blueprints.
+    template_dest = pathlib.Path(hass_tmp_config_dir) / "blueprints" / "template" / "jmgiaever"
+    template_dest.mkdir(parents=True, exist_ok=True)
+    for source in (REPO / "template").glob("*.yaml"):
+        shutil.copy(source, template_dest / source.name)
     return hass_tmp_config_dir
 
 
