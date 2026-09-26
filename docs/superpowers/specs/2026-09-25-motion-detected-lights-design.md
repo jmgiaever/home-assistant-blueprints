@@ -229,7 +229,9 @@ Memory scene: `scene.motion_lights_<automation object_id>` (e.g. `scene.motion_l
   the suite red: drop the on-light filter in the dim (that filter is the numeric-brightness filter: HA lights
   report `brightness: None` while off, `components/light/__init__.py:1066`); undo the dim on a light switched off by hand (drop the on-filter in the undo, D26); drop the
   `max_hold` bound; drop the numeric lux filter; drop the string normalisation; swap the two hold positions; restore
-  on motion before the dim; turn on at entry when a light is already on; drop the post-wait state check (D23); turn
+  on motion before the dim; turn on at entry when a light is already on; drop the post-dim state check (D23/D27 —
+  the state halves of the pre-dim and dimmed-wait checks are kept as belt and braces but are not mutated: nothing is
+  awaited between the previous check and those waits, so no test can reach them); turn
   off all synced lights at the end instead of the on-lights (visible through the call list).
 - The suite runs on the shared pin (2026.8.3). Before deploy, one extra run against **2026.9.3** in a throwaway
   environment, since that is the home instance's version.

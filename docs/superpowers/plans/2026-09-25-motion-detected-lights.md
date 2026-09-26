@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-25-motion-detected-lights-design.md` — read it first. F1–F12, D1–D24, T1–T18, V1–V5 and A1–A9 below refer to it. **Appendix A** of this plan is the finished blueprint; Tasks 1–8 build it step by step.
 
-**How this plan was checked (2026-09-25/26):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8 and the final-review fix wave (Task 12b), applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (89 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 26 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
+**How this plan was checked (2026-09-25/26):** every code block below was run before the plan was written, in a scratch copy of the repo: the Task 1 skeleton plus the edits of Tasks 2–8 and the final-review fix wave (Task 12b), applied in order, reproduce Appendix A byte for byte (each edit's "replace" block occurs exactly once at its stage); the full suite (89 tests) passes on Appendix A; each task's new tests fail on the previous stage except the ones marked *guard*; all 25 mutations of Task 11 are killed; and Task 10's migration script was dry-run on the seven live room files (fetched read-only on 2026-09-26) and produced exactly the diffs Task 13 step 3 expects. Expect the same results; if a step does not behave as written, stop and report instead of improvising.
 
 ## Global Constraints
 
@@ -55,7 +55,7 @@ Inputs the spec implies but does not test, most likely first; each has its test 
 | `tests/motion_lights/test_09_rooms.py` | T17 on the real room inputs. |
 | `scripts/migrate_motion_rooms.py`, `tests/motion_lights/test_10_migration.py` | Rewrites the room files at deploy; tested on the live files. |
 | `tests/motion_lights/rooms_live/<key>.yaml`, `<key>.migrated.yaml` | The seven live room files as fetched on 2026-09-26 and what the deploy must write: the exact deploy diffs, reviewable in git. |
-| `scripts/mutation_check_motion.py` | 22 mutations of the blueprint (one swaps two anchors at once); the suite must go red on each. |
+| `scripts/mutation_check_motion.py` | 25 mutations of the blueprint (one swaps two anchors at once); the suite must go red on each. |
 | `.github/workflows/test.yml` | Adds the motion mutation step and a job timeout. |
 | `README.md` | A section for this blueprint. |
 
@@ -1198,7 +1198,7 @@ async def test_review_after_the_memory_is_lost_the_lights_come_back_at_full_brig
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `uv run pytest tests/motion_lights/test_04_memory.py -q`
-Expected: 3 failed (`test_t4_…` ×2: the entry turns every light on; `test_t6_…`: the run is still active 41 s after the room fell quiet, because without step d an empty snapshot is skipped with a warning and the dimmed wait still runs). `test_t5_…` and `test_review_…` pass already (*guards*: mutations 9 and 17 prove them).
+Expected: 3 failed (`test_t4_…` ×2: the entry turns every light on; `test_t6_…`: the run is still active 41 s after the room fell quiet, because without step d an empty snapshot is skipped with a warning and the dimmed wait still runs). `test_t5_…` and `test_review_…` pass already (*guards*: mutations 9 and 16 prove them).
 
 - [ ] **Step 3: Implement**
 
@@ -1340,7 +1340,7 @@ async def test_t8_a_lit_room_ignores_lux_and_still_switches_off(
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `uv run pytest tests/motion_lights/test_05_lux.py -q`
-Expected: 1 failed (`test_t8_a_bright_room_stays_dark_and_the_run_ends`). The others pass already (*guards*: they pin that lux never blocks a darker room, an unreadable sensor, `-1`, or a lit room; mutations 4 and 22 prove the filter and the comparison).
+Expected: 1 failed (`test_t8_a_bright_room_stays_dark_and_the_run_ends`). The others pass already (*guards*: they pin that lux never blocks a darker room, an unreadable sensor, `-1`, or a lit room; mutations 4 and 21 prove the filter and the comparison).
 
 - [ ] **Step 3: Implement**
 
@@ -2724,10 +2724,6 @@ MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
     ("turn the lights on at entry when one is already on",
      "alias: \"Entry: dark room\"\n        if: \"{{ lights | select('is_state', 'on') | list | count == 0 }}\"",
      "alias: \"Entry: dark room\"\n        if: \"{{ true }}\""),
-    ("drop the state check after the dimmed wait (D23)",
-     "alias: \"Dimmed: motion?\"\n"
-     "              if: \"{{ wait.trigger is not none or sensors | select('is_state', 'on') | list | count > 0 }}\"",
-     "alias: \"Dimmed: motion?\"\n              if: \"{{ wait.trigger is not none }}\""),
     ("turn off every synced light at the end, not only those that are on",
      "          action: light.turn_off\n          target:\n            entity_id: \"{{ lights | select('is_state', 'on') | list }}\"",
      "          action: light.turn_off\n          target:\n            entity_id: \"{{ lights }}\""),
@@ -2738,16 +2734,16 @@ MUTATIONS: list[tuple[str, Anchor, Anchor]] = [
      "        - variables:\n            outcome: none\n        - alias: \"a. wait until quiet\"",
      "        - alias: \"a. wait until quiet\""),
     ("let a failing light abort the run at entry",
-     "            else:\n              - action: light.turn_on\n                target:\n"
-     "                  entity_id: \"{{ lights }}\"\n                continue_on_error: true\n",
-     "            else:\n              - action: light.turn_on\n                target:\n"
-     "                  entity_id: \"{{ lights }}\"\n"),
+     "                  entity_id: \"{{ lights }}\"\n                data:\n                  brightness_pct: 100\n"
+     "                continue_on_error: true\n",
+     "                  entity_id: \"{{ lights }}\"\n                data:\n                  brightness_pct: 100\n"),
     ("never restore the memory",
-     "{{ saved | count > 0 and saved | reject('in', lights) | list | count == 0 }}",
+     "{{ saved | count > 0 and saved | reject('in', lights) | list | count == 0\n"
+     "                 and saved | select('has_value') | list | count > 0 }}",
      "{{ false }}"),
     ("restore a memory holding lights outside the room (drop D24)",
-     " and saved | reject('in', lights) | list | count == 0 }}",
-     " }}"),
+     " and saved | reject('in', lights) | list | count == 0\n",
+     "\n"),
     ("no start trigger",
      "  - trigger: homeassistant\n    event: start\n    id: start\n",
      ""),
@@ -2842,7 +2838,7 @@ if __name__ == "__main__":
 - [ ] **Step 2: Run it**
 
 Run: `uv run python scripts/mutation_check_motion.py` (about 15 minutes)
-Expected: 22 lines starting with `killed`, then `all 22 mutations killed`. An `ANCHOR` line means the blueprint differs from Appendix A; a `SURVIVED` line means a test is missing. Either way, stop and report. The list includes the swap of the two hold positions that spec §7 asks for (added after the Task 11 review, ruling R5; two anchors are replaced at once through placeholders) as well as the two single-position disables.
+Expected: 25 lines starting with `killed`, then `all 25 mutations killed`. An `ANCHOR` line means the blueprint differs from Appendix A; a `SURVIVED` line means a test is missing. Either way, stop and report. The list includes the swap of the two hold positions that spec §7 asks for (added after the Task 11 review, ruling R5; two anchors are replaced at once through placeholders) as well as the two single-position disables.
 
 - [ ] **Step 3: Add it to CI**
 
@@ -2913,7 +2909,7 @@ git commit -m "chore(motion-detected-lights): mutation check, CI step, README se
 
 Run: `uv run pytest -q` → Expected: all pass (154 cabin + 84 motion).
 Run: `uv run ruff check .` → Expected: no findings.
-Run: `uv run python scripts/mutation_check_motion.py` → Expected: `all 22 mutations killed`.
+Run: `uv run python scripts/mutation_check_motion.py` → Expected: `all 25 mutations killed`.
 
 - [ ] **Step 2: The motion suite on HA 2026.9.3 (the home instance's version), in a throwaway environment**
 
@@ -3001,7 +2997,7 @@ What changed and why (spec D27–D29, §6):
 - **I5/M3 → §6.** `migrate()` parses the source too and requires the result's inputs to equal the source's minus the removed ones plus the room's values; `main()` writes nothing unless every room succeeds. Tests: the stray-comment refusal, an untouched input kept verbatim, no partial writes.
 - **M6/I2 → README.** "after an HA restart or a scene reload … at full brightness"; "lights that are on when HA starts or the automations reload".
 
-The final files are Appendix A and the test/script files as they stand on the branch after this commit. Run: `uv run pytest tests/motion_lights -q` → 89 passed; `uv run python scripts/mutation_check_motion.py` → `all 26 mutations killed`; `uv run ruff check .` → clean.
+The final files are Appendix A and the test/script files as they stand on the branch after this commit. Run: `uv run pytest tests/motion_lights -q` → 89 passed; `uv run python scripts/mutation_check_motion.py` → `all 25 mutations killed`; `uv run ruff check .` → clean.
 
 ---
 
