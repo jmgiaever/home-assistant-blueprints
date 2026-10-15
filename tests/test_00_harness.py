@@ -86,3 +86,59 @@ async def test_harness_a_raising_service_aborts_the_run_and_the_next_run_complet
     await hass.async_block_till_done()
     assert [n for n, _ in fake.calls] == ["ttlock.configure_passage_mode", "ttlock.configure_passage_mode", "lock.lock"]
     assert hass.states.get(LOCK).state == "locked"
+
+
+async def test_fake_counts_enabling_writes_onto_its_live_window(hass: HomeAssistant, fake: FakeTTLock, freezer) -> None:
+    """D46: writes made while the fake's own schedule covers now are counted, before the outcome is decided."""
+    from datetime import datetime
+
+    import pytest
+    from homeassistant.util import dt as dt_util
+
+    from .fakes import RequestFailed
+    freezer.move_to(datetime(2026, 9, 23, 14, 18, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))   # a Wednesday
+    window = {"entity_id": LOCK, "enabled": True, "auto_unlock": False, "all_day": False,
+              "start_time": "14:18", "end_time": "23:59", "days": ["wed"]}
+    await hass.services.async_call("ttlock", "configure_passage_mode", window, blocking=True)
+    assert fake.live_writes == 0                              # nothing held yet: an opening write
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    with pytest.raises(RequestFailed):
+        await hass.services.async_call("ttlock", "configure_passage_mode", window, blocking=True)
+    assert fake.live_writes == 1                              # onto the live window, counted although it raised
+    await hass.services.async_call("ttlock", "configure_passage_mode", {"entity_id": LOCK, "enabled": False}, blocking=True)
+    assert fake.live_writes == 1                              # a clear is not an enabling write
+    await hass.services.async_call("ttlock", "configure_passage_mode", window, blocking=True)
+    freezer.move_to(datetime(2026, 9, 23, 23, 59, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    await hass.services.async_call("ttlock", "configure_passage_mode", window, blocking=True)
+    assert fake.live_writes == 1                              # the held window ended at 23:59: not live
+
+
+async def test_fake_webhook_recomputes_the_passage_sensor(hass: HomeAssistant, fake: FakeTTLock, freezer) -> None:
+    """A webhook is a coordinator update: the sensor follows the held schedule, unless a test made it unavailable."""
+    from datetime import datetime
+
+    from homeassistant.util import dt as dt_util
+    freezer.move_to(datetime(2026, 9, 23, 14, 18, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    await hass.services.async_call("ttlock", "configure_passage_mode", {
+        "entity_id": LOCK, "enabled": True, "auto_unlock": False, "all_day": False,
+        "start_time": "14:18", "end_time": "15:19", "days": ["wed"]}, blocking=True)
+    freezer.move_to(datetime(2026, 9, 23, 15, 19, 5, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    assert hass.states.get(PASSAGE).state == "on"             # stale until a coordinator update
+    fake.auto_locked()                                        # the firmware's relock record arrives
+    assert hass.states.get(PASSAGE).state == "off"
+    hass.states.async_set(PASSAGE, "unavailable")
+    fake.event("unlock by fingerprint", "Joachim")
+    assert hass.states.get(PASSAGE).state == "unavailable"    # an outage the test set up is kept
+
+
+async def test_fake_lose_window_drops_the_schedule(hass: HomeAssistant, fake: FakeTTLock, freezer) -> None:
+    from datetime import datetime
+
+    from homeassistant.util import dt as dt_util
+    freezer.move_to(datetime(2026, 9, 23, 14, 18, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    await hass.services.async_call("ttlock", "configure_passage_mode", {
+        "entity_id": LOCK, "enabled": True, "auto_unlock": False, "all_day": False,
+        "start_time": "14:18", "end_time": "23:59", "days": ["wed"]}, blocking=True)
+    assert hass.states.get(PASSAGE).state == "on"
+    fake.lose_window()
+    assert fake.window is None and hass.states.get(PASSAGE).state == "off"

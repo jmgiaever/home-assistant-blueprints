@@ -94,7 +94,7 @@ async def test_t11_no_undo_when_the_window_vanished_during_the_countdown(hass, f
     assert hass.states.get(PASSAGE).state == "on"
     fake.reset_calls()
     await clock(10, step=10)
-    fake.set_passage(on=False)                            # the lock reports the window gone, 10 s into the countdown
+    fake.lose_window()                                    # the lock reports the window gone, 10 s into the countdown
     await hass.async_block_till_done()
     await clock(20, step=20)
     fake.auto_locked()                                    # the countdown relocks

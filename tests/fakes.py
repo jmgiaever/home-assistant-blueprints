@@ -32,6 +32,7 @@ class FakeTTLock:
         self.calls: list[tuple[str, dict]] = []
         self.window: dict | None = None                 # the passage schedule the lock holds, as last written
         self.disarms = 0                                 # configure_autolock(enabled: false) calls; never reset
+        self.live_writes = 0                             # enabling passage writes while the held window covers now; never reset (D46)
         self.helper_at_call: list[float | None] = []    # the passage helper's timestamp at each passage write
         self.passage_helper_entity: str | None = None   # set by the policy fixture
         self._failures: Counter[str] = Counter()
@@ -78,6 +79,8 @@ class FakeTTLock:
         if self.passage_helper_entity:
             state = self.hass.states.get(self.passage_helper_entity)
             self.helper_at_call.append(float(state.attributes["timestamp"]) if state and "timestamp" in state.attributes else None)
+        if call.data.get("enabled") and self._window_active():
+            self.live_writes += 1
         if not self._accept("ttlock.configure_passage_mode", call):
             return
         if call.data.get("enabled"):
@@ -111,7 +114,10 @@ class FakeTTLock:
         return _minute_of_day(self.window["start_time"]) <= now.hour * 60 + now.minute < _minute_of_day(self.window["end_time"])
 
     def event(self, description: str, operator: str | None = None) -> None:
-        """A webhook record: the last-operator and last-trigger sensors update."""
+        """A webhook record: a coordinator update recomputes the passage sensor, then the last-operator and
+        last-trigger sensors update. A sensor a test made unavailable stays so."""
+        if self.hass.states.get(PASSAGE).state != "unavailable":
+            self.refresh_passage()
         if operator is not None:
             self.hass.states.async_set(OPERATOR, operator)
         self.hass.states.async_set(TRIGGER, description)
@@ -130,6 +136,11 @@ class FakeTTLock:
 
     def set_switch(self, on: bool, seconds: int = 30) -> None:
         self.hass.states.async_set(SWITCH, "on" if on else "off", {"seconds": seconds if on else 0})
+
+    def lose_window(self) -> None:
+        """The lock no longer holds a schedule (lost, or never stored): drop it and recompute the sensor."""
+        self.window = None
+        self.refresh_passage()
 
     def set_passage(self, on: bool) -> None:
         """Force the sensor regardless of the held schedule (a stale or foreign window)."""

@@ -13,7 +13,7 @@ async def test_t39b_no_repair_while_the_passage_sensor_is_unavailable(hass, fake
     await hass.async_block_till_done()
     await clock(11 * MIN)                                 # two safety-net ticks: no cloud writes into the void
     assert fake.calls == []
-    fake.set_passage(False)                               # back, and the lock lost its window
+    fake.lose_window()                                    # back, and the lock lost its window
     await hass.async_block_till_done()
     await clock(5 * MIN)                                  # the next tick repairs it once
     assert [c["enabled"] for c in fake.calls_of("ttlock.configure_passage_mode")] == [True]
