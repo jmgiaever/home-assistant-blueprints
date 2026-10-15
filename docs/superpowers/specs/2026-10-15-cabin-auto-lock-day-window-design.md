@@ -272,6 +272,7 @@ New (T41–T57):
 | T48 | a failed 00:00 renewal is repaired by the 00:05 tick |
 | T49 | with night 23:00 and an arrival after it, the renewal writes `[00:00, 23:00]` |
 | T50 | a cabin that settled before midnight gets no renewal |
+| T50b | a cabin that settled before midnight with its clear raising (*W* = yesterday's 23:59 kept): the 00:00 tick renews nothing, it only retries the clear (D43: the tick writes only while now < *H*) |
 | T51 | a restore that brings back yesterday's 23:59 while the lock holds today's renewal: neither the tick nor an unlock writes |
 | T52 | only yesterday's 23:59 is renewed: a *W* from two days ago is not (motion never opens a window), yesterday's is |
 | T53 | night time 00:00: R4's clear raises at 00:00, the 00:05 tick does not renew |
@@ -288,8 +289,9 @@ the rounded night time; `repair` ignores the sensor; never renew; renew while th
 R1 ignores a passed *W*; R1 writes on every fresh unlock; report an arrival failure after the settle; push a stuck
 clear on every tick; time the stuck-clear push on the run's clock; never report a stuck boot clear; judge the
 stuck-clear start on the run's clock; find yesterday's day end 24 h back; renew while the sensor is unavailable;
-write the boot mark on every start; R1 opens only when the sensor reads `off` (the last five from the plan review:
-they back T58's lower bound, the DST rows of RF1, RF2, RF3 and T44b). Retired with the code they targeted: "write the window on every push", "let R0 open a window after a
+write the boot mark on every start; R1 opens only when the sensor reads `off` (these five from the plan review:
+they back T58's lower bound, the DST rows of RF1, RF2, RF3 and T44b); renew or repair after the cabin settled (from
+the Task 2 review: backs T50b). Retired with the code they targeted: "write the window on every push", "let R0 open a window after a
 settle", "let R0 extend a window the night rule ended", "let the tick extend a window the night rule ended", "drop the
 23:59 clamp". Re-anchored where the text changed: "repair while the passage sensor is unavailable" and the three
 stuck-clear mutations. The rest stay as they are.

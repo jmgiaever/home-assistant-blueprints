@@ -31,7 +31,8 @@ sensor, and a live-write counter makes the whole suite fail on any write onto a 
 
 **Spike provenance:** every code block below was run in a throwaway copy of this worktree before the plan was written.
 - **Red/green:** each task's tests were seen failing on the previous task's code and passing on this task's code.
-- **Mutations:** each of the 23 new mutations of Task 4, and the re-anchored night clamp, was seen killed.
+- **Mutations:** each of the 23 new mutations of Task 4 planned before execution, and the re-anchored night clamp,
+  was seen killed. The 24th (T50b's) came from the Task 2 review, which saw it killed by its probe.
 - **Field tool:** Task 5's field-week tool reproduced the hand analysis of the amendment-1 week (14 unexplained
   relocks).
 - **Expected outcomes:** the "Expected" lines quote those runs.
@@ -116,7 +117,7 @@ test in Task 2 (`tests/test_11_day_window.py`, `test_rf1…`–`test_rf5…`):
 | `tests/test_10_window.py` | window geometry | Task 2: T28 end values |
 | `tests/test_11_extension.py` → `tests/test_11_day_window.py` | the day window | Task 1: `lose_window()` in T39b. Task 2: renamed and rewritten (T30b, T38, T39b, T41–T54, T44b, RF1–RF5) |
 | `tests/test_12_window_failures.py` | failure handling | Task 2: T31/T32 end values and one stale comment. Task 3: T55–T58 |
-| `scripts/mutation_check.py` | mutation battery | Task 4: 5 retired, 5 re-anchored, 23 added (52 total) |
+| `scripts/mutation_check.py` | mutation battery | Task 4: 5 retired, 5 re-anchored, 24 added (53 total) |
 | `README.md` | user docs | Task 4: states table, failure paragraph, inputs table, design pointer |
 | `scripts/cabin_field/field_week.py`, `scripts/cabin_field/fetch.py` | the field-week instrument (B10) | Task 5: new |
 | `tests/test_30_cabin_field_week.py` | the field-week metrics on a synthetic day | Task 5: new |
@@ -558,6 +559,20 @@ async def test_t50_a_cabin_that_settled_before_midnight_gets_no_renewal(hass, fa
     assert fake.calls == VACATE
     assert w_is_none(hass)
 
+async def test_t50b_a_settled_cabin_whose_clear_raised_gets_no_renewal(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
+    """The tick renews only while the cabin is occupied (D43: now < H), even with yesterday's day end in W."""
+    freezer.move_to(at(23, 10))
+    await policy()                                        # 23:13:30
+    fake.unlocked_by("unlock by passcode", "Lukas")       # H = 23:58:31, window 23:13–23:59
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    await clock(46 * MIN)                                 # 23:59:30: settled at 23:58:31; the clear raised (W = 23:59 kept)
+    assert fake.calls == VACATE
+    fake.refresh_passage()                                # a poll: the window ended at 23:59
+    await clock(6 * MIN)                                  # the 00:00 and 00:05 ticks: settled, so no renewal
+    assert fake.calls == VACATE + [CLEAR]                 # the 00:00 settle only retried the clear
+
 
 async def test_t51_a_restored_older_w_never_rewrites_the_live_renewal(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
     freezer.move_to(at(23, 40))
@@ -858,7 +873,7 @@ with
 - [ ] **Step 5: Run the suite and see it fail**
 
 Run: `uv run pytest -q tests/test_0*.py tests/test_1*.py`
-Expected: **26 failed, 186 passed, 6 errors.**
+Expected: **26 failed, 187 passed, 6 errors.**
 - The failures are:
   - T9;
   - T28 ×2;
@@ -869,7 +884,7 @@ Expected: **26 failed, 186 passed, 6 errors.**
 - The errors are the new teardown assertion (`the automation wrote onto a live window`) in
   `test_t6_activity_at_h_postpones_until_next_off`, T9, T51, T44, T45 and T46. These are amendment 1's extensions
   rewriting the live window.
-- T42 (late night), T43, T50, T53, T38, T39b and RF5 already pass on amendment 1. They guard the new rules, and
+- T42 (late night), T43, T50, T50b, T53, T38, T39b and RF5 already pass on amendment 1. They guard the new rules, and
   Task 4's mutations make them bite.
 
 - [ ] **Step 6: Implement in `automation/cabin_auto_lock.yaml`** (seven replacements; each old text occurs exactly once)
@@ -999,7 +1014,7 @@ with
 - [ ] **Step 7: Run the suite and see it pass**
 
 Run: `uv run pytest -q` and `uv run ruff check .`
-Expected: `378 passed` (357 − the 7 tests of the old `test_11_extension.py` + 28 in `test_11_day_window.py`), and
+Expected: `379 passed` (357 − the 7 tests of the old `test_11_extension.py` + 29 in `test_11_day_window.py`), and
 `All checks passed!`.
 
 - [ ] **Step 8: Commit**
@@ -1161,7 +1176,7 @@ Only that block changes. The arrival-failure block above it has the same four li
 - [ ] **Step 4: Run the suite and see it pass**
 
 Run: `uv run pytest -q` and `uv run ruff check .`
-Expected: `382 passed` and `All checks passed!`.
+Expected: `383 passed` and `All checks passed!`.
 
 - [ ] **Step 5: Commit**
 
@@ -1221,7 +1236,7 @@ git commit -m "feat(cabin-auto-lock): bounded failure notifications — arrival 
      "clear_failed: \"{{ helper_ok and not activity_on and (not w_none or boot_pending) and live and start_ts >= h_now + 300 and automation_age >= 120 }}\""),
 ```
 
-- [ ] **Step 3: Add the twenty-three amendment-2 mutations** — append to `MUTATIONS`, before the closing `]`:
+- [ ] **Step 3: Add the twenty-four amendment-2 mutations** — append to `MUTATIONS`, before the closing `]`:
 
 ```python
     # ---- one day window per arrival (amendment 2) ----
@@ -1296,15 +1311,18 @@ git commit -m "feat(cabin-auto-lock): bounded failure notifications — arrival 
     ("let R1 open only when the sensor reads off",
      "{{ (w_none and not live) or (not w_none and sensor_off) }}",
      "{{ (w_none and sensor_off) or (not w_none and sensor_off) }}"),
+    ("renew or repair after the cabin settled",
+     "{{ automation_age >= 120 and exec_ts < h_now and (repair or renew) }}",
+     "{{ automation_age >= 120 and (repair or renew) }}"),
 ```
 
-The last five guard the Review Focus tests and T44b. Without them, RF1, RF2, RF3 and T44b would each be the only
+The five before the last guard the Review Focus tests and T44b; the last one guards T50b (Task 2 review). Without them, RF1, RF2, RF3 and T44b would each be the only
 test of a rule that no mutation exercises.
 
 - [ ] **Step 4: Run the battery** (takes long: run it in the background)
 
 Run: `uv run python scripts/mutation_check.py`
-Expected: every line `killed`, and the last line `all 52 mutations killed`.
+Expected: every line `killed`, and the last line `all 53 mutations killed`.
 - **A `SURVIVED` line is a missing test, not a bad mutation.** Stop, report the name, and add the test that kills
   it.
 - **An `ANCHOR … not found` line means the blueprint text drifted from this plan.** Stop and report.
@@ -1388,13 +1406,13 @@ Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.
 - [ ] **Step 6: Full checks**
 
 Run: `uv run ruff check .` and `uv run pytest -q`
-Expected: `All checks passed!` and `382 passed`.
+Expected: `All checks passed!` and `383 passed`.
 
 - [ ] **Step 7: Commit**
 
 ```bash
 git add scripts/mutation_check.py README.md
-git commit -m "test(cabin-auto-lock): mutation battery for the day window (52 killed); README"
+git commit -m "test(cabin-auto-lock): mutation battery for the day window (53 killed); README"
 ```
 
 ---
@@ -1736,7 +1754,7 @@ if __name__ == "__main__":
 - [ ] **Step 5: Run the tests and the suite**
 
 Run: `uv run pytest tests/test_30_cabin_field_week.py -q`, then `uv run pytest -q` and `uv run ruff check .`
-Expected: `4 passed`, then `386 passed`, and `All checks passed!`.
+Expected: `4 passed`, then `387 passed`, and `All checks passed!`.
 
 - [ ] **Step 6: Commit**
 
@@ -2103,5 +2121,5 @@ file and commit:
 | D48 acceptance | 5, 7, 8 | the field-week instrument; B1–B10 |
 | D49 notification lifetimes | 3 | `window_failed`, `clear_failed`, the push; T55–T58 |
 | §5 interface | 2, 4 | descriptions; README |
-| §7 tests and mutations | 1–4 | T9 … T58, T44b, RF1–RF5; `scripts/mutation_check.py` (52) |
+| §7 tests and mutations | 1–4 | T9 … T58, T44b, T50b, RF1–RF5; `scripts/mutation_check.py` (53) |
 | §8 deploy | 7 | backup, install, check, apply, rollback |
