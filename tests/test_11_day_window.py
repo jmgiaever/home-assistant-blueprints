@@ -153,6 +153,21 @@ async def test_t50_a_cabin_that_settled_before_midnight_gets_no_renewal(hass, fa
     assert w_is_none(hass)
 
 
+async def test_t50b_a_settled_cabin_whose_clear_raised_gets_no_renewal(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
+    """The tick renews only while the cabin is occupied (D43: now < H), even with yesterday's day end in W."""
+    freezer.move_to(at(23, 10))
+    await policy()                                        # 23:13:30
+    fake.unlocked_by("unlock by passcode", "Lukas")       # H = 23:58:31, window 23:13–23:59
+    await hass.async_block_till_done()
+    fake.reset_calls()
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    await clock(46 * MIN)                                 # 23:59:30: settled at 23:58:31; the clear raised (W = 23:59 kept)
+    assert fake.calls == VACATE
+    fake.refresh_passage()                                # a poll: the window ended at 23:59
+    await clock(6 * MIN)                                  # the 00:00 and 00:05 ticks: settled, so no renewal
+    assert fake.calls == VACATE + [CLEAR]                 # the 00:00 settle only retried the clear
+
+
 async def test_t51_a_restored_older_w_never_rewrites_the_live_renewal(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
     freezer.move_to(at(23, 40))
     await policy()
