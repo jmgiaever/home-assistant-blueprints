@@ -4,15 +4,17 @@ blueprint:
     Keeps a TTLock door free while the cabin is in use and secures it when the cabin settles,
     so nobody enters the code more than once per visit.
 
-    OCCUPIED = the lock holds a passage window from the arrival until the vacancy timer plus a
-    slack: every unlock stays unlocked, and if Home Assistant dies the lock's own firmware locks
-    the door when the window ends (at the latest 23:59, or at the night time). Auto-lock stays
-    armed at all times. RESTING = the household is here but quiet: the window ends and the bolt
-    follows the resting policy. VACANT = nobody is here: bolt locked, no window. An explicit lock
-    (keypad lock key, app, dashboard, voice) vacates at once. Two input_datetime helpers make the
-    timers restart-proof. Enabling this blueprint takes over the lock's passage-mode schedule.
-    Design and decisions: docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md and
-    docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md
+    OCCUPIED = the lock holds a passage window from the arrival until 23:59 (or the night time):
+    every unlock stays unlocked, and Home Assistant ends the window as soon as the cabin settles. If
+    Home Assistant dies or cannot reach the lock, the lock's own firmware locks the door when the
+    window ends. Auto-lock stays armed at all times. RESTING = the household is here but quiet: the
+    window ends and the bolt follows the resting policy. VACANT = nobody is here: bolt locked, no
+    window. An explicit lock (keypad lock key, app, dashboard, voice) vacates at once. Two
+    input_datetime helpers make the timers restart-proof. Enabling this blueprint takes over the
+    lock's passage-mode schedule.
+    Design and decisions: docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md,
+    docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md and
+    docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md
     in github.com/jmgiaever/home-assistant-blueprints.
   domain: automation
   author: Joachim M. G. Giæver
@@ -81,7 +83,8 @@ blueprint:
           name: Passage window helper
           description: >-
             A second input_datetime helper WITH date and time, one per lock. It stores "passage window until",
-            the end of the window this automation last wrote to the lock, and survives restarts.
+            the end of the window this automation last wrote to the lock (23:59 or the night time), and
+            survives restarts.
             2000-01-01 00:00 means "no window"; never edit it by hand.
           selector:
             entity:
@@ -105,19 +108,6 @@ blueprint:
             number:
               min: 1
               max: 720
-              unit_of_measurement: min
-              mode: box
-        passage_slack:
-          name: Passage slack
-          description: >-
-            Minutes past the vacancy timer at which the lock's own deadline is written. Bounds how long a dead
-            Home Assistant leaves the door open past the timer, and the write rate (at most one write per slack
-            while people move).
-          default: 15
-          selector:
-            number:
-              min: 5
-              max: 60
               unit_of_measurement: min
               mode: box
         armed_seconds:
@@ -202,6 +192,9 @@ blueprint:
             boolean: {}
         night_time:
           name: Night time
+          description: >-
+            When night is on, the door locks at this time and the passage window ends then (rounded down to the
+            minute). It is the only setting that ends the window before 23:59.
           default: "23:00:00"
           selector:
             time: {}
@@ -310,7 +303,6 @@ variables:
   passage_helper: !input passage_helper
   motion_delay: !input motion_delay
   presence_delay: !input presence_delay
-  passage_slack: !input passage_slack
   armed_seconds: !input armed_seconds
   resting_lock_bolt: !input resting_lock_bolt
   motion_sensors: !input motion_sensors
@@ -401,22 +393,20 @@ actions:
       boot_pending: "{{ w_ts > 950000000 and w_ts < 978307200 }}"
       h_now: "{{ state_attr(vacancy_helper, 'timestamp') | float(0) }}"
       start_ts: "{{ (exec_ts // 60 * 60) | int }}"
-      end_raw_ts: "{{ (((h_now + passage_slack * 60) / 60) | round(0, 'ceil') * 60) | int }}"
       day_end_ts: "{{ today_at('23:59:00').timestamp() | int }}"
-      night_ts: "{{ today_at(night_time).timestamp() | int }}"
-      end_ts: >-
-        {%- set e = [end_raw_ts, day_end_ts] | min -%}
-        {{ ([e, night_ts] | min) if (night_enabled and night_ts > exec_ts) else e }}
+      night_raw_ts: "{{ today_at(night_time).timestamp() }}"
+      night_ts: "{{ (night_raw_ts // 60 * 60) | int }}"
+      prev_day_end_ts: "{{ (today_at('23:59:00') - timedelta(days=1)).timestamp() | int }}"
+      end_ts: "{{ ([day_end_ts, night_ts] | min) if (night_enabled and night_raw_ts > exec_ts) else day_end_ts }}"
       start_hhmm: "{{ start_ts | timestamp_custom('%H:%M', true) }}"
       end_hhmm: "{{ end_ts | timestamp_custom('%H:%M', true) }}"
       today_key: "{{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][(exec_ts | timestamp_custom('%u', true) | int) - 1] }}"
-      extend: "{{ h_now > w_ts and end_ts > w_ts }}"
-      repair: "{{ not w_none and is_state(passage_mode_sensor, 'off') and exec_ts < w_ts }}"
-      night_ended_window: "{{ night_enabled and exec_ts >= night_ts and w_ts <= night_ts }}"
+      sensor_off: "{{ is_state(passage_mode_sensor, 'off') }}"
+      repair: "{{ not w_none and sensor_off and exec_ts < w_ts }}"
+      renew: "{{ not w_none and (w_ts | int) == prev_day_end_ts and sensor_off and not (night_enabled and night_raw_ts <= exec_ts) }}"
       window_due: >-
-        {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ w_none or extend or repair }}
-        {%- elif trigger.id in ['activity_motion', 'activity_presence'] -%}{{ not w_none and not night_ended_window and extend }}
-        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and exec_ts < h_now and not w_none and not night_ended_window and (extend or repair) }}
+        {%- if occupy_requested and operator_trusted and event_is_fresh -%}{{ (w_none and not live) or (not w_none and sensor_off) }}
+        {%- elif trigger.id == 'safety_net' -%}{{ automation_age >= 120 and exec_ts < h_now and (repair or renew) }}
         {%- else -%}{{ false }}{%- endif -%}
       window_failed: >-
         {{ not w_none and exec_ts < w_ts and not live and not is_state(passage_mode_sensor, 'unavailable')
@@ -468,7 +458,8 @@ actions:
         then:
           - sequence: !input notify_actions
             continue_on_error: true
-  # ---- write the window (R1 opens, extends or repairs; the safety net extends or repairs); W is recorded BEFORE the call (D29) ----
+  # ---- write the window: R1 opens or repairs it, the tick repairs it or renews yesterday's after midnight, R0 never
+  #      writes, and nobody writes while the sensor shows a live window (D41–D43); W is recorded BEFORE the call (D29) ----
   - if:
       - condition: template
         value_template: "{{ window_due and end_ts > start_ts }}"

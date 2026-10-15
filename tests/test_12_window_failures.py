@@ -15,8 +15,8 @@ async def test_t31_a_raising_arrival_write_is_repaired_by_the_tick_with_a_notifi
     fake.raise_on("ttlock.configure_passage_mode", times=1)
     fake.event("unlock by fingerprint", operator="Joachim")   # one run: it dies at the write
     await hass.async_block_till_done()
-    assert fake.calls_of("ttlock.configure_passage_mode") == [open_data("14:18", "15:19", "wed")]
-    assert w_ts(hass) == local_ts(2026, 9, 23, 15, 19)   # W was recorded before the call (D29)
+    assert fake.calls_of("ttlock.configure_passage_mode") == [open_data("14:18", "23:59", "wed")]
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)   # W was recorded before the call (D29)
     assert hass.states.get(PASSAGE).state == "off"
     assert notifications["create"] == []                  # too early to call it a failure (< 30 s)
     assert hass.states.get(STATE).state == "vacant"       # the label step is after the write: deferred to the next run
@@ -26,20 +26,20 @@ async def test_t31_a_raising_arrival_write_is_repaired_by_the_tick_with_a_notifi
     assert notifications["create"] == []
     assert hass.states.get(STATE).state == "occupied" and len(hooks["on_occupied"]) == 1
     await clock(70, step=70)                              # 14:19:40
-    hass.states.async_set(KITCHEN, "off")                 # H = 15:04:41 < W: no write; the failure is 70 s old → notify
+    hass.states.async_set(KITCHEN, "off")                 # R0 never writes; the failure is 70 s old → notify
     await hass.async_block_till_done()
     assert len(fake.calls_of("ttlock.configure_passage_mode")) == 1
     assert [c.data["notification_id"] for c in notifications["create"]] == [WINDOW_NOTIFICATION]
     assert hooks["notify"] == []                          # notify actions run only from the safety-net tick
     fake.raise_on("ttlock.configure_passage_mode", times=1)
     await clock(20, step=20)                              # the 14:20:00 tick: notify, then repair (raises again)
-    assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("14:20", "15:20", "wed")
-    assert w_ts(hass) == local_ts(2026, 9, 23, 15, 20)   # H = 15:04:41 + 15 min, ceiled
+    assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("14:20", "23:59", "wed")
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)   # the same E: rewriting the helper changes nothing
     assert hass.states.get(PASSAGE).state == "off"
     assert len(hooks["notify"]) == 1
     assert notifications["dismiss"] == []
     await clock(5 * MIN)                                  # the 14:25:00 tick: notify, repair succeeds, dismiss
-    assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("14:25", "15:20", "wed")
+    assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("14:25", "23:59", "wed")
     assert len(fake.calls_of("ttlock.configure_passage_mode")) == 3
     assert hass.states.get(PASSAGE).state == "on"
     assert len(hooks["notify"]) == 2
@@ -73,8 +73,8 @@ async def test_t32_a_raising_clear_keeps_w_and_the_next_tick_retries(hass, fake:
     await clock(46 * MIN)                                 # the settle at 15:03:31: bolt, then the clear raises
     assert fake.calls == VACATE                           # the clear was attempted (recorded), then the run died
     assert hass.states.get(LOCK).state == "locked"
-    assert fake.helper_at_call == [local_ts(2026, 9, 23, 15, 19)]
-    assert w_ts(hass) == local_ts(2026, 9, 23, 15, 19)   # W is kept: forgotten only after the call returned (D29)
+    assert fake.helper_at_call == [local_ts(2026, 9, 23, 23, 59)]
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)   # W is kept: forgotten only after the call returned (D29)
     assert hass.states.get(PASSAGE).state == "on"         # the lock still holds the window
     await clock(5 * MIN)                                  # the 15:05:00 tick retries the clear
     assert fake.calls == VACATE + [CLEAR]

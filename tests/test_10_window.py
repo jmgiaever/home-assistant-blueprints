@@ -11,12 +11,12 @@ async def test_t28_arrival_writes_one_window_with_w_recorded_before_the_call(has
     await policy()                                        # 14:18:30.123456 after the grace
     fake.unlocked_by("unlock by passcode", "Lukas")       # two runs: lock entity, then the string
     await hass.async_block_till_done()
-    assert fake.calls_of("ttlock.configure_passage_mode") == [open_data("14:18", "15:19", "wed")]
+    assert fake.calls_of("ttlock.configure_passage_mode") == [open_data("14:18", "23:59", "wed")]
     assert fake.calls_of("ttlock.configure_autolock") == []        # never disarmed (D32)
     assert hass.states.get(SWITCH).state == "on"
     assert hass.states.get(PASSAGE).state == "on"
-    assert w_ts(hass) == local_ts(2026, 9, 23, 15, 19)             # H = 15:03:31 + 15 min, ceiled to the minute
-    assert fake.helper_at_call == [local_ts(2026, 9, 23, 15, 19)]  # W was written BEFORE the call (D29)
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)             # E: the end of the day, independent of H (D41)
+    assert fake.helper_at_call == [local_ts(2026, 9, 23, 23, 59)]  # W was written BEFORE the call (D29)
 
 
 async def test_t28_settle_locks_then_clears_the_window_then_forgets_w(hass, fake: FakeTTLock, policy, clock, freezer) -> None:
@@ -28,7 +28,7 @@ async def test_t28_settle_locks_then_clears_the_window_then_forgets_w(hass, fake
     fake.helper_at_call.clear()
     await clock(46 * MIN)                                 # H = 15:03:31: settle (nobody home, bedroom quiet)
     assert fake.calls == VACATE
-    assert fake.helper_at_call == [local_ts(2026, 9, 23, 15, 19)]  # W still held when the clear was sent (D29)
+    assert fake.helper_at_call == [local_ts(2026, 9, 23, 23, 59)]  # W still held when the clear was sent (D29)
     assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
     assert hass.states.get(LOCK).state == "locked"
 

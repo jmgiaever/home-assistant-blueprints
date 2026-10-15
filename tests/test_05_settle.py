@@ -197,15 +197,14 @@ async def test_t8_unavailable_sensors_count_as_inactive(hass, fake: FakeTTLock, 
 
 async def test_t9_the_passage_sensor_never_suppresses_a_settle(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy()
-    fake.set_passage(True)                                # a stale window from before this automation existed
+    fake.window = {"start_time": "00:00", "end_time": "23:59", "days": ["wed"], "auto_unlock": False, "all_day": False}
+    fake.refresh_passage()                                # a foreign window HA has no record of (W none), live
     await hass.async_block_till_done()
-    await occupied_with_motion(hass, fake)
+    await occupied_with_motion(hass, fake)                # the unlock leaves the live window alone (D43)
+    assert fake.window["start_time"] == "00:00"
     await clock(46 * MIN)
     assert fake.calls == VACATE                           # locked at H, and the window was cleared
-    fake.reset_calls()
-    fake.set_passage(False)                               # the old passage_off trigger is gone: nothing happens
-    await hass.async_block_till_done()
-    assert fake.calls == []
+    assert fake.window is None
 
 
 async def test_t13_start_grace_then_safety_net(hass, fake: FakeTTLock, policy, clock) -> None:
