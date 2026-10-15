@@ -1,6 +1,7 @@
 # Cabin auto-lock policy — amendment 2: one day window per arrival
 
-**Status:** draft, 2026-10-15; revised after the spec review the same day (findings 1–13 adopted, §12). Amends
+**Status:** draft, 2026-10-15; revised after the spec review and a scoped re-review the same day (all findings
+adopted, §12; the re-review was green). Amends
 `docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (*amendment 1*), which amends
 `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md` (the *base spec*). Where this document is silent,
 amendment 1 stands. Decisions continue the numbering (D41–D49); a decision here that names an earlier decision
@@ -55,7 +56,7 @@ automation traces (only the last 5 are kept), so the error text of the failed ca
 
 | Amendment 1 | Amendment 2 |
 |---|---|
-| Window end = *H* + slack, ceiled, clamped to 23:59 and the night time (D30) | Window end *E* = today's 23:59, or the night time (floored to the minute) when night is enabled and still ahead today (D41) |
+| Window end = *H* + slack, ceiled, clamped to 23:59 and the night time (D30) | Window end *E* = today's 23:59, or the night time (rounded down to the minute) when night is enabled and the night time is still ahead today (D41) |
 | R0 extends the window when *H* > *W* (D31) | R0 never writes to the lock (D42) |
 | R1 writes when *W* is none, or *extend*, or *repair* | R1 writes when the lock shows no live window: (*W* none and the sensor not `on`) or (*W* recorded and the sensor `off`) (D43) |
 | The tick extends or repairs while occupied | The tick repairs, or renews yesterday's day window after midnight, while occupied; both need the sensor `off` (D43) |
@@ -87,8 +88,10 @@ repaired by R1 or the tick; nothing extends a window; settles end it.
 
 Definitions (local time):
 
-- *E* = today's 23:59, or the night time rounded **down** to the whole minute when night is enabled and that time is
-  still ahead today. (The rounding keeps *W* equal to the end the lock holds; the lock takes minutes.)
+- *E* = today's 23:59, or the night time rounded **down** to the whole minute when night is enabled and the night time
+  is still ahead today. "Still ahead" is judged on the night time as configured (with its seconds); only *E* is
+  rounded. (The rounding keeps *W* equal to the end the lock holds, which takes minutes; judging on the configured
+  time keeps an unlock between the rounded and the real night time from writing a window to 23:59 just before R4.)
 - `start` = now rounded down to the whole minute, recomputed at every write (unchanged).
 - *W*, the sentinel and the boot mark as in amendment 1. *W* "recorded" = not none.
 - `live` = the passage sensor reads `on`; `off` = it reads `off` (not `unavailable`). The integration recomputes the
@@ -157,9 +160,12 @@ A night time of exactly 23:59 is indistinguishable from the day clamp (accepted)
   retries every 5 min (amendment 1). If the lock entity reads `unavailable`, "settle pending" is posted; otherwise
   the stuck-clear notification appears at *H* + 5 min.
 - **Stuck clear** (amends I3 of amendment 1): reported also when only the boot mark is pending (a lost *W* with a live
-  window). Its `notify_actions` run **once**, from the first tick at or after *H* + 5 min (the tick in `[H + 5 min,
-  H + 10 min)`); the persistent notification stays until a settle succeeds (D49). After a restart that finds *H* long
-  past, only the persistent notification is posted.
+  window), from the first tick whose minute is at or after *H* + 5 min. Its `notify_actions` run **once**: at the tick
+  whose minute lies in `[H + 5 min, H + 10 min)`. Both bounds are judged on the tick's minute, not on the run's
+  clock, so a run that starts late neither skips nor repeats the push. The persistent notification stays until a
+  settle succeeds (D49). The projection waits until the automation has been loaded for 7 min (amendment 1), so a
+  reload in the 7 min before that tick, or a restart that finds *H* long past, leaves only the persistent
+  notification.
 - **Failed clear:** unchanged, but the residual hole of amendment 1 is now `[start, E]` on that weekday (up to a day,
   recurring weekly) until a clear succeeds or HA's boot clear runs (D45). A settle whose clear raised leaves *W* =
   today's 23:59; if motion then keeps the cabin occupied past midnight, the 00:00 tick renews the window for the new
@@ -170,9 +176,10 @@ A night time of exactly 23:59 is indistinguishable from the day clamp (accepted)
 At 23:59 the firmware locks the door: the day's window ends, and its relock record reaches HA within seconds (field:
 23:59:05–13), turning the sensor `off`. If the cabin is still occupied (`now < H`), the 00:00 tick renews: *W* := the
 new day's *E*, window `[00:00, E]`. The door stays locked (field evidence, four nights; `auto_unlock: false`); every
-later credential unlock that day stays open. If the relock record is late, the renewal waits for the first tick after
-the next coordinator update (a poll, or any lock event). If the renewal raises, the sensor stays `off` and the 00:05
-tick repairs it. If the cabin settled before midnight, the settle cleared the window and nothing is renewed; the next
+later credential unlock that day stays open. If the relock record is late, or absent because the door was already
+locked at 23:59 (no relock happens; e.g. R5 failed at the arrival and nobody opened the door since), the renewal waits
+for the first tick after the next coordinator update (the poll, at most 15 min, or any lock event). If the renewal
+raises, the sensor stays `off` and the 00:05 tick repairs it. If the cabin settled before midnight, the settle cleared the window and nothing is renewed; the next
 unlock opens a window.
 
 An unlock during the minute 23:59 writes nothing (*E* ≤ `start`). If the cabin already held today's window (*W* =
@@ -244,7 +251,9 @@ Harness (D46):
   next to the existing "never disarmed" assertion.
 
 Changed: T28 the arrival write has `end_time` "23:59" and *W* = local 23:59; T31/T32 the same values ("15:19"/"15:20"
-→ "23:59"); T30b becomes the midnight renewal (the relock record at 23:59:10, then one write `00:00–23:59` for
+→ "23:59"); T9 models the foreign window with a real schedule in the fake (the webhook refresh would erase a forced
+sensor) and asserts that the unlock leaves it alone, then the settle clears it (its old tail, a forced sensor `off`
+after the clear, was already a no-op); T30b becomes the midnight renewal (the relock record at 23:59:10, then one write `00:00–23:59` for
 Thursday at the 00:00 tick; nothing from R0 afterwards; no renewal while the sensor still reads `on`). T29 and T39
 (extension cadence, failed extension) are withdrawn with the extension; T30c is folded into T45.
 
@@ -265,17 +274,18 @@ New (T41–T57):
 | T51 | a restore that brings back yesterday's 23:59 while the lock holds today's renewal: neither the tick nor an unlock writes |
 | T52 | only yesterday's 23:59 is renewed: a *W* from two days ago is not (motion never opens a window), yesterday's is |
 | T53 | night time 00:00: R4's clear raises at 00:00, the 00:05 tick does not renew |
-| T54 | night time 22:30:30: the window ends "22:30" and *W* = 22:30:00 |
+| T54 | night time 22:30:30: the window ends "22:30" and *W* = 22:30:00; an unlock at 22:30:10 (window ended, night time still ahead) writes nothing |
 | T55 | a clear that keeps raising for an hour after *H*: the stuck-clear notification, `notify_actions` once |
 | T56 | an arrival failure with the gateway gone for good: notifications and pushes while occupied, none after the settle |
 | T57 | a stuck boot clear (boot mark, live window, the clear raising) is reported |
+| T58 | explicit lock at 14:25:10 (*H* off the minute), the clear keeps raising; the 14:30 tick runs at 14:30:05 and the 14:35 tick late at 14:35:15: exactly one push |
 
 Mutations (each must turn at least one test red). Added: R0 opens a window when *W* is none; R0 writes when *H* passes
-*W*; *E* tracks *H* again; drop the night clamp (re-anchored); keep the night time's seconds; `repair` ignores the
-sensor; never renew; renew while the sensor reads `on`; renew any earlier 23:59; renew after today's night time; R1
-rewrites a live window when *W* is none; R1 writes whenever *W* is recorded; R1 ignores a passed *W*; R1 writes on
-every fresh unlock; report an arrival failure after the settle; push a stuck clear on every tick; never report a stuck
-boot clear. Retired with the code they targeted: "write the window on every push", "let R0 open a window after a
+*W*; *E* tracks *H* again; drop the night clamp (re-anchored); keep the night time's seconds; judge "still ahead" on
+the rounded night time; `repair` ignores the sensor; never renew; renew while the sensor reads `on`; renew any earlier
+23:59; renew after today's night time; R1 rewrites a live window when *W* is none; R1 writes whenever *W* is recorded;
+R1 ignores a passed *W*; R1 writes on every fresh unlock; report an arrival failure after the settle; push a stuck
+clear on every tick; time the stuck-clear push on the run's clock; never report a stuck boot clear. Retired with the code they targeted: "write the window on every push", "let R0 open a window after a
 settle", "let R0 extend a window the night rule ended", "let the tick extend a window the night rule ended", "drop the
 23:59 clamp". Re-anchored where the text changed: "repair while the passage sensor is unavailable" and the three
 stuck-clear mutations. The rest stay as they are.
@@ -305,7 +315,7 @@ stated); lock-clock times from `ttlock.list_records` (≥ 190 s apart), HA times
 | B5 | Gateway unplugged at arrival; keep the living areas active until after the replug and the next tick | the write raises, *W* = 23:59 recorded, sensor `off`; the countdown relocks, R5 silent; the `_window` notification at the next motion or tick ≥ 30 s later; replug → the next tick repairs (sensor `on`), notification dismissed; the next entry stays open without a countdown. If the cloud keeps answering -3002 after the replug, reload the TTLock config entry and note it |
 | B6 | Explicit lock while occupied, then motion | bolt + `enabled: false` + *W* none; the motion writes nothing |
 | B7 | A second credential unlock during the stay | no write (the trace shows the window rule false), the door stays open, no `Auto Lock` |
-| B8 | Gateway unplugged at the settle: occupied, door unlocked, unplug, stay quiet | at *H* the bolt call raises (or "settle pending"); the stuck-clear notification at *H* + 5 min with one push; replug → the next tick locks, clears and dismisses |
+| B8 | Gateway unplugged at the settle: occupied, door unlocked, no automation reload in the 10 min before *H*, unplug, stay quiet | at *H* the bolt call raises (or "settle pending"); the stuck-clear notification from the first tick at or after *H* + 5 min, with one push; replug → the next tick locks, clears and dismisses |
 | B9 | Restore M = 45, P = 20, night off | the instance values confirmed in a trace; `passage_slack` absent |
 | B10 | Field week (passive, the 7 days after the deploy day) | (a) `AUTOMATIC_LOCK_TIMEOUT` records that are neither at *E*:00 (23:59:00 or the night time) nor within 40 s after an unlock made while the sensor read `off`: **0** (was 14 in 10 days); (b) enabling writes made while the sensor read `on`: **0**; (c) enabling writes per stay: 1, plus 1 per occupied midnight, plus repairs; (d) `notify_actions` pushes, with their causes |
 
@@ -315,7 +325,7 @@ Report every number measured; anything not measured is reported as not verified.
 
 | # | Decision | Reason |
 |---|---|---|
-| D41 | **Window end *E* = today's 23:59, or the night time rounded down to the minute when night is enabled and still ahead.** The window is written once per arrival and never extended. Replaces D28's bound *H* ≤ *W* ≤ *H* + slack and D30's end rule; D30's start, weekday, `auto_unlock` and "no write when end ≤ start" rules stand | Field data (§2): tracking *H* caused 14 of the 18 firmware relocks in 10 days, all during stays (9 rewrites of a live window, 4 unseen failed extensions, 1 restart that lost *W*). This is the fallback amendment 1 named in V5. The user chose it on 2026-10-15 over keeping the extensions behind a door spike. The rounding keeps *W* equal to what the lock holds (it takes minutes); otherwise a night time with seconds leaves *W* up to 59 s ahead of the real end |
+| D41 | **Window end *E* = today's 23:59, or the night time rounded down to the minute when night is enabled and the configured night time is still ahead.** The window is written once per arrival and never extended. Replaces D28's bound *H* ≤ *W* ≤ *H* + slack and D30's end rule; D30's start, weekday, `auto_unlock` and "no write when end ≤ start" rules stand | Field data (§2): tracking *H* caused 14 of the 18 firmware relocks in 10 days, all during stays (9 rewrites of a live window, 4 unseen failed extensions, 1 restart that lost *W*). This is the fallback amendment 1 named in V5. The user chose it on 2026-10-15 over keeping the extensions behind a door spike. The rounding keeps *W* equal to what the lock holds (it takes minutes); otherwise a night time with seconds leaves *W* up to 59 s ahead of the real end |
 | D42 | **R0 never writes to the lock.** Replaces D31's cadence | R0's only write was the extension; with *E* independent of *H* there is nothing to extend, and motion must still never open a window (T38, T52) |
 | D43 | **R1 writes when (*W* none and the sensor not `on`) or (*W* recorded and the sensor `off`); the tick, while occupied, when `repair` or `renew` (*W* = yesterday's 23:59, the sensor `off`, today's night time not passed); nothing else writes `enabled: true`.** Amendment 1's night guard is removed | Every enabling write then happens while HA sees no live window, so none can relock an open door, also after a restore that brings back an older *W* (review finding 1). The sensor is fresh when it matters: an unlock is a webhook, and the 23:59 relock record arrived within 5–13 s on all four field nights. Renewing only yesterday's day window carries a late night across midnight (amendment 1's behaviour, field-verified to leave the door locked) and nothing else: not a window the night time ended, not a stale *W* from days ago, and not after a night time between 00:00 and 00:04 |
 | D44 | **The `passage_slack` input is removed;** the deploy removes it from the instance | Nothing reads it; a dead input misleads whoever configures the blueprint |
@@ -323,7 +333,7 @@ Report every number measured; anything not measured is reported as not verified.
 | D46 | **The test fake counts enabling writes onto its own live window (before the outcome) and the suite fails on any; a webhook recomputes the fake's passage sensor** | That write is the act that relocked the door in the field; a suite-wide assertion catches every path, including ones no single test names. The rules now read the sensor, so the fake must refresh it where the integration does, or tests would run on a stale value the real system never has |
 | D47 | **Out of scope:** an R5 retry, the arrival in the minute before midnight, a start offset for the lock's clock lag, per-tick pushes for an arrival failure while occupied (§6) | Each has its own cause or no evidence of harm under this design; bundling them would hide which change fixed the complaint |
 | D48 | **Acceptance B1–B10 replaces amendment 1's never-run B1–B8; B10, a passive field week, is the success measure** | The complaint is a frequency ("often"); only field counts can show it is gone. The metrics exclude what the rules allow: a countdown after an unlock made while no window was live, and windows that end at *E* |
-| D49 | **Notification lifetimes:** the arrival-failure notification only while occupied (`now < H`); the stuck-clear projection also when only the boot mark is pending; its `notify_actions` run once (the first tick in `[H + 5 min, H + 10 min)`). Amends D37 and amendment 1's I3 | With *E* at the end of the day a failure can now last hours: the stuck-clear projection would push every 5 min until 23:59 (~100 pushes where amendment 1 made ~2), and the arrival-failure projection would keep saying "retrying" after the settle, when nothing retries. A stuck boot clear now leaves a window up to a day long, so it must be reported (review finding 3) |
+| D49 | **Notification lifetimes:** the arrival-failure notification only while occupied (`now < H`); the stuck-clear projection also when only the boot mark is pending, from the first tick whose minute is at or after *H* + 5 min; its `notify_actions` run once, at the tick whose minute lies in `[H + 5 min, H + 10 min)`. Amends D37 and amendment 1's I3 | With *E* at the end of the day a failure can now last hours: the stuck-clear projection would push every 5 min until 23:59 (~100 pushes where amendment 1 made ~2), and the arrival-failure projection would keep saying "retrying" after the settle, when nothing retries. A stuck boot clear now leaves a window up to a day long, so it must be reported (review finding 3). The tick's minute (not the run's clock) decides, because *H* is not on a minute (an explicit lock sets it to the event time) and a run may start late: on the run's clock one push could become zero or two (re-review 2) |
 
 ## 10. To verify on the device (amends amendment 1 §10)
 
@@ -331,7 +341,7 @@ Report every number measured; anything not measured is reported as not verified.
 |---|---|---|
 | V5 | Does a re-write of a live window while the door is open leave it open? | **Answered: not always** (9 of 170, §2). This design no longer writes onto a live window |
 | V9 | Does a window written onto a locked door at 00:00 leave it locked? | **Answered: yes** on four nights (§2); B10 keeps counting |
-| V10 | Does the relock record keep arriving within seconds of 23:59 (so the renewal happens at 00:00)? | Four of four nights in the field (§2); B10 records the renewal times |
+| V10 | Does the relock record keep arriving within seconds of 23:59 (so the renewal happens at 00:00)? | Four of four nights in the field (§2), all with the door unlocked at 23:59; with the door already locked there is no record and the renewal waits for the poll. B10 records the renewal times |
 | V6, V7, V8 | as amendment 1 | unchanged; B1/B3 observe V6 and V7 again |
 
 ## 11. Limitations (amends amendment 1 §11)
@@ -339,8 +349,10 @@ Report every number measured; anything not measured is reported as not verified.
 - With HA dead, or the lock unreachable at the settle, the door is free until 23:59 or the night time (D45).
 - A clear that keeps failing until HA dies leaves `[start, E]` on that weekday, recurring weekly until HA returns.
 - A window is lost across midnight; a cabin still occupied after midnight gets the new day's window from the first
-  tick after the relock record, and an arrival in the minute before midnight gets none. After a restart that lost *W*,
-  there is no renewal (one credential after midnight).
+  tick after the relock record (or, with the door already locked at 23:59, after the next poll, ≤ 15 min), and an
+  arrival in the minute before midnight gets none. After a restart that lost *W*, there is no renewal (one credential
+  after midnight).
+- The stuck-clear push is skipped when the automation was reloaded in the 7 min before its tick (D49).
 - R5 still fails occasionally at arrival (2 of 39); the household then needs a second credential.
 
 ## 12. Spec review, 2026-10-15 (one independent review; all findings adopted)
@@ -360,3 +372,14 @@ Report every number measured; anything not measured is reported as not verified.
 | 11 | T43 as written did not exercise *W* passed; mutation drift; counter placement; fake fidelity; missing tests | T43 keeps the cabin active; §7 retire/re-anchor list; counted before the outcome; `event()` recomputes the sensor (D46); T48–T50 |
 | 12 | Deploy without blueprint backup/rollback; B4/B5 preconditions | §8 step 2; B4 needs the door unlocked, B5 continuous motion |
 | 13 | A night time with seconds leaves *W* ahead of the lock's end | *E* uses the night time rounded down to the minute (D41); T54 |
+
+Scoped re-review of the revised spec against the spike (green; four minor findings, adopted). The reviewer also
+corrected its own premise for findings 4 and 9: at this site the sensor already reads `off` before the 00:00 tick
+(§2); the adopted rules stay as they are.
+
+| # | Finding | Resolution |
+|---|---|---|
+| R1 | "Still ahead" judged on the rounded night time lets an unlock just before R4 write a window to 23:59 | judged on the configured time, only *E* rounded (§4.2, D41); T54 extended |
+| R2 | The one-shot push depends on the run's clock (fractional *H*, late runs) and is lost after a recent reload | judged on the tick's minute (§4.4, D49); reload caveat documented, B8 precondition; T58 |
+| R3 | T9 no longer exercised "*W* none and live without a boot mark" | T9 uses a real foreign window and asserts no write at the unlock (§7) |
+| R4 | The renewal assumes a relock record, which needs an unlocked door at 23:59 | §4.5, §11, V10 |
