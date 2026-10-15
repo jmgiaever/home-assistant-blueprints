@@ -1769,13 +1769,15 @@ handling.
 - **Stage** backs up both files, installs the blueprint and changes the instance.
   - On any error or signal (INT, TERM, HUP) it restores the backups before anything is applied.
   - It reports `RESTORED` or `RESTORE FAILED`, so a dropped SSH master cannot pass for a clean state.
-  - It compares `check_config` with a run made before it changed anything, so an existing site problem is not
-    blamed on this deploy.
+  - It compares the whole `check_config` output with a run made before it changed anything, so an existing site
+    problem is not blamed on this deploy. It reads the whole output, not its tail, because on a failure HA prints the
+    errors first and then the failing domain's whole config.
 - **Apply** reloads and verifies.
   - A failure before the reload stops it with `STOPPED before the reload`: nothing was reloaded, and the staged
     files remain until it is re-run or rolled back.
-  - The automation must be `on` and re-created by the reload: its `last_changed` comes after the reload. HA skips a
-    reload on invalid YAML and still shows `on`.
+  - The automation must be `on` and re-created by the reload: its `last_changed` must differ from the value read
+    before the reload. Both values come from HA's own clock, so the laptop's clock plays no part. HA skips a reload on
+    invalid YAML and still shows `on`.
   - It reads only the log lines written after the reload, counted by line, not by time. It counts only lines about
     this automation, its blueprint and HA's config loader, so a warning from another automation does not block.
   - On any failure, error or signal after the reload it rolls back and reloads again.
@@ -1839,7 +1841,8 @@ C=/var/snap/docker/common/var-lib-docker/volumes/homeassistant-config/_data
 SOCK="$HOME/.ssh/cm/lav918-d"
 HOST=giaever-online@192.168.254.254
 cab() { ssh -S "$SOCK" -o ConnectTimeout=10 "$HOST" "$@"; }
-check_config() { cab "sudo docker exec homeassistant python3 -m homeassistant --script check_config -c /config 2>&1 | tail -40"; }
+# The whole output: on a failure check_config prints the errors and then the failing domain's whole config.
+check_config() { cab "sudo docker exec homeassistant python3 -m homeassistant --script check_config -c /config 2>&1"; }
 problems() { grep -iE 'error|invalid|failed' | sort -u || true; }
 
 ssh -O check -S "$SOCK" "$HOST"
@@ -1884,7 +1887,7 @@ print("instance inputs:", sorted(inst["use_blueprint"]["input"]))
 PY
 
 after=$(check_config)
-echo "$after"
+tail -20 <<<"$after"
 new_problems=$(comm -13 <(problems <<<"$baseline") <(problems <<<"$after"))
 if [ -n "$new_problems" ]; then
   echo "check_config reports new problems:"
@@ -1930,9 +1933,9 @@ trap stopped ERR INT TERM HUP
 
 before=""
 for e in $DOOR; do s=$(state "$e"); before+="$e $s"$'\n'; done
+auto_before=$(state automation.hytta_auto_lock_policy)
 logtxt=$(api "$HA/api/error_log")
 log_lines_before=$(wc -l <<<"$logtxt")
-since=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
 
 trap rollback ERR INT TERM HUP
 api -o /dev/null -X POST "$HA/api/services/automation/reload"
@@ -1948,15 +1951,15 @@ echo "automation: $auto"
 echo "door entities before the reload:"; printf '%s' "$before"
 echo "door entities after the reload:"; printf '%s' "$after"
 echo "new log lines: ${log:-none}"
-# The instance changed, so a real reload re-creates the entity: its last_changed must be after the reload started.
+# The instance changed, so a real reload re-creates the entity: its last_changed must differ from the one read before
+# the reload (HA's own clock on both sides; HA skips a reload on invalid YAML and the old entity stays "on").
 python3 -c '
 import sys
-from datetime import datetime, timedelta
 state, changed = sys.argv[1].split(" ", 1)
-fresh = datetime.fromisoformat(changed) >= datetime.fromisoformat(sys.argv[2]) - timedelta(seconds=5)
+fresh = changed != sys.argv[2].split(" ", 1)[1]
 print("automation re-created by the reload:", fresh)
 sys.exit(0 if state == "on" and fresh else 1)
-' "$auto" "$since"
+' "$auto" "$auto_before"
 [ -z "$log" ]
 trap - ERR INT TERM HUP
 if [ "$before" != "$after" ]; then
@@ -1976,16 +1979,23 @@ SOCK="$HOME/.ssh/cm/lav918-d"
 HOST=giaever-online@192.168.254.254
 HA=http://192.168.254.254:8123
 TOK=$(tr -d '\r\n ' < "$HOME/.config/hass-lav918-token")
+restored=0
 failed() {
   if (( BASH_SUBSHELL > 0 )); then exit 1; fi
-  echo "ROLLBACK FAILED at line $1: restore both bak-$STAMP files by hand, then reload automations"
+  trap - ERR INT TERM HUP
+  if (( restored )); then
+    echo "ROLLBACK FAILED at line $1: the bak-$STAMP files ARE restored; reload automations and check the automation is on"
+  else
+    echo "ROLLBACK FAILED at line $1: restore both bak-$STAMP files by hand, then reload automations"
+  fi
   exit 1
 }
-trap 'failed $LINENO' ERR
+trap 'failed $LINENO' ERR INT TERM HUP
 
 ssh -O check -S "$SOCK" "$HOST"
 ssh -S "$SOCK" -o ConnectTimeout=10 "$HOST" \
   "sudo cp -a $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml.bak-$STAMP $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml && sudo cp -a $C/automations.yaml.bak-$STAMP $C/automations.yaml"
+restored=1
 curl -sf --max-time 20 -o /dev/null -X POST -H "Authorization: Bearer $TOK" "$HA/api/services/automation/reload"
 sleep 15
 st=$(curl -sf --max-time 20 -H "Authorization: Bearer $TOK" "$HA/api/states/automation.hytta_auto_lock_policy" \
