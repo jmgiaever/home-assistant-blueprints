@@ -1772,11 +1772,20 @@ handling.
   - It compares `check_config` with a run made before it changed anything, so an existing site problem is not
     blamed on this deploy.
 - **Apply** reloads and verifies.
+  - A failure before the reload stops it with `STOPPED before the reload`: nothing was reloaded, and the staged
+    files remain until it is re-run or rolled back.
   - The automation must be `on` and re-created by the reload: its `last_changed` comes after the reload. HA skips a
     reload on invalid YAML and still shows `on`.
-  - It reads only the log lines written after the reload, counted by line, not by time.
+  - It reads only the log lines written after the reload, counted by line, not by time. It counts only lines about
+    this automation, its blueprint and HA's config loader, so a warning from another automation does not block.
   - On any failure, error or signal after the reload it rolls back and reloads again.
-- **Rollback** stands alone, takes the printed stamp, and requires the automation to be `on` afterwards.
+- **Rollback** stands alone, takes the printed stamp, and requires the automation to be `on` afterwards. A failed
+  step prints `ROLLBACK FAILED at line N`.
+- **The traps act only in the top-level shell.** With errtrace (`-E`) bash also runs the ERR trap inside command
+  substitutions. Without the guard a rollback could run unseen inside a substitution, and `APPLIED OK` could follow
+  with the old config loaded (found in the plan review).
+- **Dry-run evidence:** the scripts were driven against stub `ssh`, `curl` and `sleep` in 20 failure scenarios
+  (stage, apply and rollback paths). Each gave the expected verdict, with one restore copy where one was expected.
 
 Run stage and apply with an explicit Bash timeout of at least 600000 ms: stage runs `check_config` twice, and the
 default 120 s would kill it.
@@ -1839,7 +1848,10 @@ STAMP=$(date +%Y%m%d-%H%M%S)
 echo "STAMP=$STAMP"
 cab "sudo cp -a $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml.bak-$STAMP && sudo cp -a $C/automations.yaml $C/automations.yaml.bak-$STAMP"
 
+# Acts only in the top-level shell: with errtrace (-E) the ERR trap also fires inside command substitutions, where it
+# must just fail the substitution so that the parent sees the failure and restores once.
 restore() {
+  if (( BASH_SUBSHELL > 0 )); then exit 1; fi
   trap - ERR INT TERM HUP
   if cab "sudo cp -a $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml.bak-$STAMP $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml && sudo cp -a $C/automations.yaml.bak-$STAMP $C/automations.yaml"; then
     echo "FAILED; RESTORED the backups bak-$STAMP. Nothing was reloaded."
@@ -1886,7 +1898,8 @@ echo "If you stop here instead, run deploy_rollback.sh $STAMP: any later automat
 
 ```bash
 #!/usr/bin/env bash
-# Amendment 2 deploy, step 3 of 3: reload and verify. On any failed check, error or signal from the reload on, it runs
+# Amendment 2 deploy, step 3 of 3: reload and verify. Before the reload, any failure stops with a message (nothing is
+# reloaded; the staged files remain). From the reload on, any failed check, error or signal runs
 # deploy_rollback.sh STAMP and exits 1. Run it with a timeout of at least 600 s.
 #   bash deploy_apply.sh STAMP        (STAMP as printed by deploy_stage.sh)
 set -Eeuo pipefail
@@ -1897,27 +1910,43 @@ DOOR="lock.joachim_cabin switch.joachim_cabin_auto_lock binary_sensor.joachim_ca
 api() { curl -sf --max-time 20 -H "Authorization: Bearer $TOK" "$@"; }
 state() { api "$HA/api/states/$1" | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], d["last_changed"])'; }
 
-before=$(for e in $DOOR; do echo "$e $(state "$e")"; done)
-log_lines_before=$(api "$HA/api/error_log" | wc -l)
-since=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
-
+# The handlers act only in the top-level shell: with errtrace (-E) the ERR trap also fires inside command
+# substitutions, where it must just fail the substitution so that the parent sees the failure and acts once.
+stopped() {
+  if (( BASH_SUBSHELL > 0 )); then exit 1; fi
+  trap - ERR INT TERM HUP
+  echo "STOPPED before the reload: nothing was reloaded and the staged files remain."
+  echo "Rerun deploy_apply.sh $STAMP, or run deploy_rollback.sh $STAMP."
+  exit 1
+}
 rollback() {
+  if (( BASH_SUBSHELL > 0 )); then exit 1; fi
   trap - ERR INT TERM HUP
   echo "CHECK FAILED: restoring bak-$STAMP and reloading"
   bash "$(dirname "$0")/deploy_rollback.sh" "$STAMP" || echo "ROLLBACK FAILED: see the lines above"
   exit 1
 }
-trap rollback ERR INT TERM HUP
+trap stopped ERR INT TERM HUP
 
+before=""
+for e in $DOOR; do s=$(state "$e"); before+="$e $s"$'\n'; done
+logtxt=$(api "$HA/api/error_log")
+log_lines_before=$(wc -l <<<"$logtxt")
+since=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+
+trap rollback ERR INT TERM HUP
 api -o /dev/null -X POST "$HA/api/services/automation/reload"
 sleep 15
-after=$(for e in $DOOR; do echo "$e $(state "$e")"; done)
+after=""
+for e in $DOOR; do s=$(state "$e"); after+="$e $s"$'\n'; done
 auto=$(state automation.hytta_auto_lock_policy)
-log=$(api "$HA/api/error_log" | tail -n +"$((log_lines_before + 1))" | grep -E ' (ERROR|WARNING) ' \
-        | grep -E 'hytta_auto_lock|cabin_auto_lock|blueprint|homeassistant\.config|automation' || true)
+logtxt=$(api "$HA/api/error_log")
+# Only this automation, its blueprint and HA's config loader: a warning from an unrelated automation must not block.
+log=$(tail -n +"$((log_lines_before + 1))" <<<"$logtxt" | grep -E ' (ERROR|WARNING) ' \
+        | grep -iE 'hytta_auto_lock|cabin_auto_lock|hytta auto-lock|cabin auto-lock|blueprint|homeassistant\.config' || true)
 echo "automation: $auto"
-echo "door entities before the reload:"; echo "$before"
-echo "door entities after the reload:"; echo "$after"
+echo "door entities before the reload:"; printf '%s' "$before"
+echo "door entities after the reload:"; printf '%s' "$after"
 echo "new log lines: ${log:-none}"
 # The instance changed, so a real reload re-creates the entity: its last_changed must be after the reload started.
 python3 -c '
@@ -1940,13 +1969,19 @@ echo "APPLIED OK"
 #!/usr/bin/env bash
 # Restore the backups bak-STAMP (blueprint and automations.yaml), reload, and require the automation to be on.
 #   bash deploy_rollback.sh STAMP
-set -euo pipefail
+set -Eeuo pipefail
 STAMP=$1
 C=/var/snap/docker/common/var-lib-docker/volumes/homeassistant-config/_data
 SOCK="$HOME/.ssh/cm/lav918-d"
 HOST=giaever-online@192.168.254.254
 HA=http://192.168.254.254:8123
 TOK=$(tr -d '\r\n ' < "$HOME/.config/hass-lav918-token")
+failed() {
+  if (( BASH_SUBSHELL > 0 )); then exit 1; fi
+  echo "ROLLBACK FAILED at line $1: restore both bak-$STAMP files by hand, then reload automations"
+  exit 1
+}
+trap 'failed $LINENO' ERR
 
 ssh -O check -S "$SOCK" "$HOST"
 ssh -S "$SOCK" -o ConnectTimeout=10 "$HOST" \
@@ -1984,7 +2019,9 @@ fi
   - `check_config` reports no new problems;
   - the output ends with `STAGED OK`.
 
-  If the output says `FAILED; RESTORED`, nothing changed and nothing was reloaded: stop and report. If it says
+  If the output says `FAILED; RESTORED`, nothing changed and nothing was reloaded: stop and report. (The comparison
+  with the baseline fails safe: an existing problem whose message quotes a line number in `automations.yaml` can
+  shift with the rewrite and read as new. Compare the two outputs before retrying.) If it says
   `RESTORE FAILED`, the staged files are still on the Pi: reload nothing, and run `deploy_rollback.sh <STAMP>` as soon
   as the SSH master is back. If you stop after `STAGED OK` for any reason, run `deploy_rollback.sh <STAMP>`.
 - [ ] **Step 4: Apply.** Run `bash <scratchpad>/deploy_apply.sh <STAMP>`.
@@ -1995,8 +2032,9 @@ fi
   - the door entities are the same before and after the reload, so no lock call happened at the reload;
   - `APPLIED OK`.
 
-  On `CHECK FAILED` the script has already rolled back and reloaded: stop and report what `ROLLED BACK` or
-  `ROLLBACK INCOMPLETE` says. A `NOTE` about a changed door
+  On `STOPPED before the reload`, nothing was reloaded: fix the cause and re-run apply, or run
+  `deploy_rollback.sh <STAMP>`. On `CHECK FAILED` the script has already rolled back and reloaded: stop and report
+  what `ROLLED BACK`, `ROLLBACK INCOMPLETE` or `ROLLBACK FAILED at line N` says. A `NOTE` about a changed door
   entity means somebody used the door during the 15 s window: read the automation trace before going on.
 - [ ] **Step 5: Record the deploy** in a new `docs/superpowers/acceptance/<deploy date YYYY-MM-DD>-cabin-auto-lock-day-window.md`.
   Include the blueprint sha256, the merged commit, the stamp, the times and the preflight state. Commit it with
