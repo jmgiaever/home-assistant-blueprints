@@ -187,3 +187,67 @@ async def test_t32_an_unreachable_lock_is_settle_pending_not_a_stuck_clear(hass,
     await clock(15 * MIN)                                 # three more ticks, all past H + 5 min
     assert {c.data["title"] for c in notifications["create"]} == {"Cabin auto-lock: settle pending"}
     assert hooks["notify"] == []
+
+
+STUCK_CLEAR = "Cabin auto-lock: could not end the passage window"
+
+
+async def test_t55_a_stuck_clear_pushes_the_notify_actions_once(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """With the window running to 23:59 a clear can stay stuck for hours: notify once, keep the notification (D49)."""
+    freezer.move_to(at(14, 15))
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.raise_on("ttlock.configure_passage_mode", times=100)   # the cloud keeps failing the clear
+    await clock(46 * MIN)                                 # the settle at 15:03:31: bolt, then the clear raises
+    await clock(60 * MIN)                                 # twelve more ticks, every one retries and raises
+    assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
+    assert len(hooks["notify"]) == 1                      # the 15:10 tick only
+    assert hass.states.get(PASSAGE).state == "on"
+
+
+async def test_t56_an_arrival_failure_is_reported_only_while_occupied(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    freezer.move_to(at(14, 15))
+    await policy()                                        # 14:18:30
+    fake.raise_on("ttlock.configure_passage_mode", times=100)   # gateway offline for good: every write raises
+    fake.event("unlock by fingerprint", operator="Joachim")   # W = 23:59 recorded, sensor off, H = 15:03:31
+    await hass.async_block_till_done()
+    await clock(45 * MIN)                                 # 15:03:30: repairs raised every tick while occupied
+    created = len([c for c in notifications["create"] if c.data["notification_id"] == WINDOW_NOTIFICATION])
+    pushed = len(hooks["notify"])
+    assert created > 0 and pushed > 0
+    await clock(60 * MIN)                                 # settled at 15:03:31 (the clear raises); an hour of ticks
+    assert len([c for c in notifications["create"] if c.data["notification_id"] == WINDOW_NOTIFICATION]) == created
+    assert len(hooks["notify"]) == pushed                 # no "retrying" message once nothing is retried
+
+
+async def test_t57_a_stuck_boot_clear_is_reported(hass, fake: FakeTTLock, policy, clock, notifications) -> None:
+    """HA lost W (boot mark) while the lock held the day window, and the boot clear keeps failing (D49)."""
+    await policy(grace=False)
+    fake.set_lock_state("unlocked")                       # occupied before the restart: its run writes the day window
+    await hass.async_block_till_done()
+    assert hass.states.get(PASSAGE).state == "on"
+    await hass.services.async_call("input_datetime", "set_datetime",
+                                   {"entity_id": "input_datetime.hytta_passage_until", "datetime": "2000-07-01 00:00:00"}, blocking=True)
+    await set_helper(hass, dt_util.utcnow().timestamp() - 3600)   # the restored H is long past
+    fake.raise_on("ttlock.configure_passage_mode", times=100)
+    await clock(15 * MIN)                                 # the first settle tick tries the boot clear; later ticks too
+    assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
+
+
+async def test_t58_the_stuck_clear_push_happens_once_however_late_the_tick_runs(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """The push is judged on the tick's minute, not on the run's clock: a late run neither skips nor repeats it (D49)."""
+    freezer.move_to(at(14, 15))
+    await policy()                                        # 14:18:30.123
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    await clock(6 * MIN + 39.877, step=60)                # 14:25:10.000
+    fake.raise_on("ttlock.configure_passage_mode", times=100)
+    fake.event("lock by lock key")                        # R2: H := 14:25:10, bolt; the clear raises, the window stays live
+    await hass.async_block_till_done()
+    await clock(305, step=305)                            # the 14:30 tick runs late, at 14:30:15: past H + 5 min by the run's clock, not by its minute
+    assert hooks["notify"] == []
+    await clock(300, step=300)                            # the 14:35 tick runs late, at 14:35:15: past H + 10 min by the run's clock
+    assert len(hooks["notify"]) == 1
+    await clock(30 * MIN)
+    assert len(hooks["notify"]) == 1
