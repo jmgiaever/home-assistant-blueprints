@@ -265,6 +265,7 @@ New (T41–T57):
 | T42 | R0 never writes: motion and presence after a failed arrival write (the tick repairs, R0 does not), and late at night with *H* > *W* = 23:59 and after *W* has passed |
 | T43 | R1 writes when *W* has passed: night 23:00, R4's clear raises (*W* = 23:00 kept), activity keeps *H* ahead (no settle), a poll turns the sensor `off`, an unlock at 23:29 writes `[23:29, 23:59]` |
 | T44 | a live window with *W* = boot mark is left alone by an unlock (no write, no R5); the settle's boot clear ends it |
+| T44b | *W* none and the sensor `unavailable`: an arrival still writes the window (*W* none and the sensor not `on`) |
 | T45 | the tick never renews a window the night time ended: night 23:00, R4's clear raises, activity until 00:30 → no write before or after midnight; an unlock at 00:30 writes `[00:30, 23:00]` for Thursday |
 | T46 | 2 h of ticks with *W* ahead and the sensor `on` → no lock call |
 | T47 | the blueprint declares no `passage_slack` input |
@@ -278,14 +279,17 @@ New (T41–T57):
 | T55 | a clear that keeps raising for an hour after *H*: the stuck-clear notification, `notify_actions` once |
 | T56 | an arrival failure with the gateway gone for good: notifications and pushes while occupied, none after the settle |
 | T57 | a stuck boot clear (boot mark, live window, the clear raising) is reported |
-| T58 | explicit lock at 14:25:10 (*H* off the minute), the clear keeps raising; the 14:30 tick runs at 14:30:05 and the 14:35 tick late at 14:35:15: exactly one push |
+| T58 | explicit lock at 14:25:10 (*H* off the minute), the clear keeps raising; the 14:30 tick runs late at 14:30:15 (past *H* + 5 min by the run's clock, not by its minute) and the 14:35 tick late at 14:35:15 (past *H* + 10 min by the run's clock): exactly one push, at 14:35 |
 
 Mutations (each must turn at least one test red). Added: R0 opens a window when *W* is none; R0 writes when *H* passes
 *W*; *E* tracks *H* again; drop the night clamp (re-anchored); keep the night time's seconds; judge "still ahead" on
 the rounded night time; `repair` ignores the sensor; never renew; renew while the sensor reads `on`; renew any earlier
 23:59; renew after today's night time; R1 rewrites a live window when *W* is none; R1 writes whenever *W* is recorded;
 R1 ignores a passed *W*; R1 writes on every fresh unlock; report an arrival failure after the settle; push a stuck
-clear on every tick; time the stuck-clear push on the run's clock; never report a stuck boot clear. Retired with the code they targeted: "write the window on every push", "let R0 open a window after a
+clear on every tick; time the stuck-clear push on the run's clock; never report a stuck boot clear; judge the
+stuck-clear start on the run's clock; find yesterday's day end 24 h back; renew while the sensor is unavailable;
+write the boot mark on every start; R1 opens only when the sensor reads `off` (the last five from the plan review:
+they back T58's lower bound, the DST rows of RF1, RF2, RF3 and T44b). Retired with the code they targeted: "write the window on every push", "let R0 open a window after a
 settle", "let R0 extend a window the night rule ended", "let the tick extend a window the night rule ended", "drop the
 23:59 clamp". Re-anchored where the text changed: "repair while the passage sensor is unavailable" and the three
 stuck-clear mutations. The rest stay as they are.
@@ -316,8 +320,8 @@ stated); lock-clock times from `ttlock.list_records` (≥ 190 s apart), HA times
 | B6 | Explicit lock while occupied, then motion | bolt + `enabled: false` + *W* none; the motion writes nothing |
 | B7 | A second credential unlock during the stay | no write (the trace shows the window rule false), the door stays open, no `Auto Lock` |
 | B8 | Gateway unplugged at the settle: occupied, door unlocked, no automation reload in the 10 min before *H*, unplug, stay quiet | at *H* the bolt call raises (or "settle pending"); the stuck-clear notification from the first tick at or after *H* + 5 min, with one push; replug → the next tick locks, clears and dismisses |
-| B9 | Restore M = 45, P = 20, night off | the instance values confirmed in a trace; `passage_slack` absent |
-| B10 | Field week (passive, the 7 days after the deploy day) | (a) `AUTOMATIC_LOCK_TIMEOUT` records that are neither at *E*:00 (23:59:00 or the night time) nor within 40 s after an unlock made while the sensor read `off`: **0** (was 14 in 10 days); (b) enabling writes made while the sensor read `on`: **0**; (c) enabling writes per stay: 1, plus 1 per occupied midnight, plus repairs; (d) `notify_actions` pushes, with their causes |
+| B9 | Restore the preflight values of M, P, night and night time (45, 20, off, 23:00) | the instance values confirmed in a trace; `passage_slack` absent |
+| B10 | Field week (passive, the 7 days after the deploy day), measured with the committed tools `scripts/cabin_field/fetch.py` and `scripts/cabin_field/field_week.py` | (a) `AUTOMATIC_LOCK_TIMEOUT` records that are neither at *E*:00 (23:59:00 or the night time) nor within 40 s after an unlock made while the sensor read `off`: **0** (was 14 in 10 days); (b) enabling writes made while the sensor read `on`: **0**; (c) enabling writes per stay: 1, plus 1 per occupied midnight, plus repairs; (d) `notify_actions` pushes, with their causes |
 
 Report every number measured; anything not measured is reported as not verified.
 
@@ -353,6 +357,9 @@ Report every number measured; anything not measured is reported as not verified.
   arrival in the minute before midnight gets none. After a restart that lost *W*, there is no renewal (one credential
   after midnight).
 - The stuck-clear push is skipped when the automation was reloaded in the 7 min before its tick (D49).
+- "The tick's minute" is the run's start time floored to the minute. A tick run that waits 60 s or more in the queue
+  (behind a run whose calls time out) can be judged on the next minute, so the one push can become none or two.
+  `trigger.now` would be exact, but no test in this harness can tell it apart from the start time: accepted.
 - R5 still fails occasionally at arrival (2 of 39); the household then needs a second credential.
 
 ## 12. Spec review, 2026-10-15 (one independent review; all findings adopted)
@@ -383,3 +390,13 @@ corrected its own premise for findings 4 and 9: at this site the sensor already 
 | R2 | The one-shot push depends on the run's clock (fractional *H*, late runs) and is lost after a recent reload | judged on the tick's minute (§4.4, D49); reload caveat documented, B8 precondition; T58 |
 | R3 | T9 no longer exercised "*W* none and live without a boot mark" | T9 uses a real foreign window and asserts no write at the unlock (§7) |
 | R4 | The renewal assumes a relock record, which needs an unlocked door at 23:59 | §4.5, §11, V10 |
+
+The plan review (2026-10-16) applied the plan's literal text stage by stage. These findings changed this spec:
+
+| Finding | Resolution |
+|---|---|
+| T58 did not pin the lower bound of the one-push rule | T58 runs the 14:30 tick late (§7); mutation "judge the stuck-clear start on the run's clock" |
+| RF1's DST rows, RF2, RF3 and one D43 clause were backed by no mutation | four mutations and T44b (§7) |
+| B9 did not restore the night time that B4 changes | B9 restores the preflight values (§8) |
+| B10 relied on session-scoped analysis scripts | committed, tested tools (`scripts/cabin_field/`, §8) |
+| The start time stands in for the tick's time | limit documented (§11) |
