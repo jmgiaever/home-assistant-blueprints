@@ -381,6 +381,20 @@ and, at the end of the `policy` fixture, below the existing last line
     assert fake.live_writes == 0, "the automation wrote onto a live window (D43/D46 forbid it)"
 ```
 
+In the same file, correct the first sentence of the `fixed_wall_clock` docstring. Replace
+
+```python
+    """Every test starts on Wednesday 2026-09-23 14:00 local. The suite must never depend on the real clock:
+```
+
+with
+
+```python
+    """Every test starts on Wednesday 2026-09-23 at 14:00 in the time zone in force when this fixture runs, which is
+    before the harness sets US/Pacific: a test that does not move the clock again runs at 07:00 local. The suite must
+    never depend on the real clock:
+```
+
 - [ ] **Step 2: Rename the extension tests' file and replace its content**
 
 ```bash
@@ -844,18 +858,19 @@ with
 - [ ] **Step 5: Run the suite and see it fail**
 
 Run: `uv run pytest -q tests/test_0*.py tests/test_1*.py`
-Expected: **25 failed, 187 passed, 6 errors.**
+Expected: **26 failed, 186 passed, 6 errors.**
 - The failures are:
   - T9;
   - T28 ×2;
-  - in `test_11_day_window.py`: T47, T41, T42 (failed arrival), T30b ×2, T48, T49, T51, T52, T54, T44, T45, T46,
-    RF1 ×4, RF2, RF3, RF4;
+  - in `test_11_day_window.py`: T47, T41, T42 (failed arrival), T30b ×2, T48, T49, T51, T52, T54, T44, T44b, T45,
+    T46, RF1 ×4, RF2, RF3, RF4. T44b fails on its value: amendment 1 writes end "15:19", where the test expects
+    "23:59";
   - T31 and T32 (raising clear) in `test_12_window_failures.py`.
 - The errors are the new teardown assertion (`the automation wrote onto a live window`) in
   `test_t6_activity_at_h_postpones_until_next_off`, T9, T51, T44, T45 and T46. These are amendment 1's extensions
   rewriting the live window.
-- T42 (late night), T43, T44b, T50, T53, T38, T39b and RF5 already pass on amendment 1. They guard the new rules,
-  and Task 4's mutations make them bite.
+- T42 (late night), T43, T50, T53, T38, T39b and RF5 already pass on amendment 1. They guard the new rules, and
+  Task 4's mutations make them bite.
 
 - [ ] **Step 6: Implement in `automation/cabin_auto_lock.yaml`** (seven replacements; each old text occurs exactly once)
 
@@ -1391,8 +1406,13 @@ complaint (spec D48). Its metrics must be computed the same way every time and s
 fetcher and the analysis are committed and the analysis is tested. Run in the spike on the amendment-1 week
 (2026-10-04 → 10-14), the analysis reported:
 - 14 unexplained relocks, the same 14 the hand analysis found (spec §2);
-- 199 enabling writes made while the sensor read `on`;
+- 199 changes of *W* made while the sensor read `on`;
 - 7 midnight renewals.
+
+Metric (a), the relocks, is the measure of the complaint. Metrics (b) and (c) count changes of *W* and are a proxy
+only. Under amendment 2 every write within a day sets *W* to the value it already holds, and the recorder keeps no
+state change for that. So a rewrite of a live window can be invisible to (b); its code-level guarantee is D46's
+suite-wide test, and B2/B7 check it directly in automation traces.
 
 **Files:**
 - Create: `tests/test_30_cabin_field_week.py`
@@ -1402,7 +1422,7 @@ fetcher and the analysis are committed and the analysis is tested. Run in the sp
 **Interfaces:**
 - Produces:
   - `field_week.analyse(history: list, records: list, night: str | None = None, tz: tzinfo = OSLO) -> dict[str, list]`,
-    returning the keys `unexplained_relocks`, `writes_while_on`, `writes_per_stay` and `renewals`;
+    returning the keys `unexplained_relocks`, `w_changes_while_on`, `w_changes_per_stay` and `renewals`;
   - `fetch.redact(recs: list) -> list`;
   - the CLIs `uv run python scripts/cabin_field/fetch.py {history|records} OUT.json START END` and
     `uv run python scripts/cabin_field/field_week.py HISTORY.json RECORDS.json [--night HH:MM]`.
@@ -1410,7 +1430,7 @@ fetcher and the analysis are committed and the analysis is tested. Run in the sp
 - [ ] **Step 1: Write the failing tests** — create `tests/test_30_cabin_field_week.py`:
 
 ```python
-"""scripts/cabin_field/field_week.py: the B10 field-week metrics on a synthetic day (amendment 2, D48)."""
+"""scripts/cabin_field/: the B10 field-week metrics on a synthetic day, and passcode redaction (amendment 2, D48)."""
 
 import importlib.util
 import pathlib
@@ -1441,40 +1461,56 @@ def lock_clock(day: int, hh: int, mm: int, ss: int = 0) -> str:
     return datetime(2026, 10, day, hh, mm, ss, tzinfo=OSLO).isoformat()
 
 
+def history(passage: list, w: list) -> list:
+    return [[{"entity_id": field_week.PASSAGE, "state": s, "last_changed": t} for t, s in passage],
+            [{"entity_id": field_week.W, "state": s, "last_changed": t} for t, s in w]]
+
+
 PASSAGE = [(utc(17, 0, 0), "off"), (utc(17, 8, 0, 2), "on"), (utc(17, 9, 0, 1), "off"),
-           (utc(17, 10, 0, 2), "on"), (utc(17, 23, 59, 8), "off"), (utc(18, 0, 0, 2), "on"), (utc(18, 1, 0, 1), "off")]
-W = [(utc(17, 0, 0), "2000-01-01 00:00:00"),
+           (utc(17, 10, 0, 2), "on"), (utc(17, 15, 59, 59), "unavailable"), (utc(17, 16, 1), "on"),
+           (utc(17, 23, 59, 8), "off"), (utc(18, 0, 0, 2), "on"), (utc(18, 1, 0, 1), "off")]
+W = [(utc(17, 0, 0), "2000-01-01 00:00:00"),           # the state at the start of the period
      (utc(17, 8, 0, 1), "2026-10-17 23:59:00"),       # stay 1: arrival (sensor off)
      (utc(17, 8, 30), "2026-10-17 22:00:00"),         # a write onto the live window: what amendment 2 forbids
      (utc(17, 9, 0, 0.5), "2000-01-01 00:00:00"),     # settle
      (utc(17, 10, 0, 1), "2026-10-17 23:59:00"),      # stay 2: arrival
      (utc(18, 0, 0, 0.5), "2026-10-18 23:59:00"),     # midnight renewal (sensor off since the 23:59 relock)
      (utc(18, 1, 0, 0.5), "2000-01-01 00:00:00")]     # settle
-HISTORY = [[{"entity_id": field_week.PASSAGE, "state": s, "last_changed": t} for t, s in PASSAGE],
-           [{"entity_id": field_week.W, "state": s, "last_changed": t} for t, s in W]]
 RECORDS = [
-    {"record_type": "PASSWORD_UNLOCK", "lock_date": lock_clock(17, 8, 0, 0)},
-    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "lock_date": lock_clock(17, 8, 0, 30)},   # the arrival countdown
-    {"record_type": "PASSWORD_UNLOCK", "lock_date": lock_clock(17, 10, 0, 0)},
-    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "lock_date": lock_clock(17, 10, 0, 30)},  # the arrival countdown
-    {"record_type": "GATEWAY_UNLOCK", "lock_date": lock_clock(17, 10, 0, 40)},          # R5, inside the window
-    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "lock_date": lock_clock(17, 14, 0, 12)},  # mid-stay: the complaint
-    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "lock_date": lock_clock(17, 23, 59, 0)},  # the window's end
+    {"record_type": "PASSWORD_UNLOCK", "success": True, "lock_date": lock_clock(17, 8, 0, 0)},
+    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 8, 0, 30)},   # countdown
+    {"record_type": "PASSWORD_UNLOCK", "success": True, "lock_date": lock_clock(17, 10, 0, 0)},
+    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 10, 0, 30)},  # countdown
+    {"record_type": "GATEWAY_UNLOCK", "success": True, "lock_date": lock_clock(17, 10, 0, 40)},          # R5
+    {"record_type": "PASSWORD_UNLOCK", "success": False, "lock_date": lock_clock(17, 9, 30, 0)},         # wrong code, no window
+    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 9, 30, 20)},  # not its countdown
+    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 14, 0, 12)},  # the complaint
+    {"record_type": "FINGERPRINT_UNLOCK", "success": True, "lock_date": lock_clock(17, 16, 0, 5)},       # sensor unavailable
+    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 16, 0, 35)},  # its countdown
+    {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 23, 59, 0)},  # window end
 ]
 
 
 def test_field_week_metrics_on_a_synthetic_day() -> None:
-    result = field_week.analyse(HISTORY, RECORDS)
-    assert result["unexplained_relocks"] == [lock_clock(17, 14, 0, 12)]
-    assert result["writes_while_on"] == [datetime(2026, 10, 17, 8, 30, tzinfo=OSLO).isoformat()]
-    assert result["writes_per_stay"] == [2, 2]
+    result = field_week.analyse(history(PASSAGE, W), RECORDS)
+    assert result["unexplained_relocks"] == [lock_clock(17, 9, 30, 20), lock_clock(17, 14, 0, 12)]   # a wrong code explains nothing
+    assert result["w_changes_while_on"] == [datetime(2026, 10, 17, 8, 30, tzinfo=OSLO).isoformat()]
+    assert result["w_changes_per_stay"] == [2, 2]
     assert result["renewals"] == [datetime(2026, 10, 18, 0, 0, 0, 500000, tzinfo=OSLO).isoformat()]
 
 
 def test_field_week_the_night_time_is_a_window_end() -> None:
-    records = RECORDS + [{"record_type": "AUTOMATIC_LOCK_TIMEOUT", "lock_date": lock_clock(17, 22, 0, 0)}]
-    assert lock_clock(17, 22, 0, 0) in field_week.analyse(HISTORY, records)["unexplained_relocks"]
-    assert lock_clock(17, 22, 0, 0) not in field_week.analyse(HISTORY, records, night="22:00")["unexplained_relocks"]
+    records = RECORDS + [{"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 22, 0, 0)}]
+    assert lock_clock(17, 22, 0, 0) in field_week.analyse(history(PASSAGE, W), records)["unexplained_relocks"]
+    assert lock_clock(17, 22, 0, 0) not in field_week.analyse(history(PASSAGE, W), records, night="22:00")["unexplained_relocks"]
+
+
+def test_field_week_the_first_w_value_is_the_state_at_the_start_not_a_write() -> None:
+    w = [(utc(17, 10, 30), "2026-10-17 23:59:00"),    # the period starts in the middle of a stay, sensor on
+         (utc(17, 12, 0), "2000-01-01 00:00:00")]
+    result = field_week.analyse(history(PASSAGE, w), [])
+    assert result["w_changes_while_on"] == []
+    assert result["w_changes_per_stay"] == [0]
 
 
 def test_fetch_redacts_every_passcode() -> None:
@@ -1501,10 +1537,12 @@ Expected: 1 error while collecting `tests/test_30_cabin_field_week.py`: `FileNot
 HISTORY.json is the recorder history written by `fetch.py history`, RECORDS.json the lock's own records written by
 `fetch.py records`. Prints:
 (a) firmware relocks (AUTOMATIC_LOCK_TIMEOUT) the rules do not explain: not at a window's end (23:59:00, or the night
-    time given with --night) and not within 40 s after an unlock made while no window was live. Target 0;
-(b) enabling window writes HA made while the passage sensor read on (a write is seen as a change of the passage
-    helper W to a time; W is written before the call, so the sensor still shows the state before it). Target 0;
-(c) enabling window writes per stay (W none → times → none);
+    time given with --night) and not within 40 s after a successful unlock made while the passage sensor did not read
+    on (no window was live, so the countdown is allowed). Target 0. This is the measure of the complaint;
+(b) changes of the passage helper W made while the passage sensor read on. A PROXY only: W is written before every
+    enabling call, but a rewrite with the value W already holds (every write within a day under amendment 2) leaves
+    no state change in the recorder, so a rewrite of a live window can be invisible here;
+(c) W changes per stay (W none → times → none), with the same blind spot;
 (e) the midnight renewals (W moved from yesterday's 23:59 to a time on the new day).
 """
 
@@ -1542,9 +1580,9 @@ def analyse(history: list, records: list, night: str | None = None, tz: tzinfo =
     passage = _series(history, PASSAGE)
     window_ends = {"23:59:00"} | ({f"{night}:00"} if night else set())
     recs = sorted(records, key=lambda r: r["lock_date"])
-    unlocks_while_off = [datetime.fromisoformat(r["lock_date"]) for r in recs
-                         if r["record_type"].endswith("_UNLOCK")
-                         and _state_at(passage, datetime.fromisoformat(r["lock_date"])) == "off"]
+    unlocks_without_window = [datetime.fromisoformat(r["lock_date"]) for r in recs
+                              if r["record_type"].endswith("_UNLOCK") and r.get("success", True)
+                              and _state_at(passage, datetime.fromisoformat(r["lock_date"])) != "on"]
     unexplained = []
     for r in recs:
         if r["record_type"] != "AUTOMATIC_LOCK_TIMEOUT":
@@ -1552,16 +1590,20 @@ def analyse(history: list, records: list, night: str | None = None, tz: tzinfo =
         t = datetime.fromisoformat(r["lock_date"])
         if t.astimezone(tz).strftime("%H:%M:%S") in window_ends:
             continue
-        if any(timedelta(0) <= t - u <= COUNTDOWN for u in unlocks_while_off):
+        if any(timedelta(0) <= t - u <= COUNTDOWN for u in unlocks_without_window):
             continue
         unexplained.append(r["lock_date"])
 
-    writes_while_on: list[str] = []
+    w_changes_while_on: list[str] = []
     per_stay: list[int] = []
     renewals: list[str] = []
     stay: int | None = None
     prev: str | None = None
-    for t, v in _series(history, W):
+    for i, (t, v) in enumerate(_series(history, W)):
+        if i == 0:                       # the state at the start of the period, not a write
+            prev = v
+            stay = None if _is_none(v) else 0
+            continue
         if v in ("unavailable", "unknown") or v == prev:
             continue
         if _is_none(v):
@@ -1571,15 +1613,15 @@ def analyse(history: list, records: list, night: str | None = None, tz: tzinfo =
         else:
             stay = (stay or 0) + 1
             if _state_at(passage, t - timedelta(milliseconds=500)) == "on":
-                writes_while_on.append(t.astimezone(tz).isoformat())
+                w_changes_while_on.append(t.astimezone(tz).isoformat())
             yesterday_end = f"{(t.astimezone(tz).date() - timedelta(days=1)).isoformat()} 23:59:00"
             if prev == yesterday_end:
                 renewals.append(t.astimezone(tz).isoformat())
         prev = v
     if stay is not None:
         per_stay.append(stay)
-    return {"unexplained_relocks": unexplained, "writes_while_on": writes_while_on,
-            "writes_per_stay": per_stay, "renewals": renewals}
+    return {"unexplained_relocks": unexplained, "w_changes_while_on": w_changes_while_on,
+            "w_changes_per_stay": per_stay, "renewals": renewals}
 
 
 def main() -> int:
@@ -1590,8 +1632,9 @@ def main() -> int:
     args = ap.parse_args()
     result = analyse(json.load(open(args.history)), json.load(open(args.records)), args.night)
     print(f"(a) unexplained firmware relocks: {len(result['unexplained_relocks'])}  {result['unexplained_relocks']}")
-    print(f"(b) enabling writes while the sensor read on: {len(result['writes_while_on'])}  {result['writes_while_on']}")
-    print(f"(c) enabling writes per stay: {result['writes_per_stay']}")
+    print(f"(b) W changes while the sensor read on (proxy; same-value rewrites are invisible): "
+          f"{len(result['w_changes_while_on'])}  {result['w_changes_while_on']}")
+    print(f"(c) W changes per stay (same blind spot): {result['w_changes_per_stay']}")
     print(f"(e) midnight renewals: {result['renewals']}")
     return 0
 
@@ -1693,7 +1736,7 @@ if __name__ == "__main__":
 - [ ] **Step 5: Run the tests and the suite**
 
 Run: `uv run pytest tests/test_30_cabin_field_week.py -q`, then `uv run pytest -q` and `uv run ruff check .`
-Expected: `3 passed`, then `385 passed`, and `All checks passed!`.
+Expected: `4 passed`, then `386 passed`, and `All checks passed!`.
 
 - [ ] **Step 6: Commit**
 
@@ -1723,10 +1766,20 @@ git commit -m "test(cabin-auto-lock): field-week instrument for acceptance B10 (
 
 **Why:** spec §8, deploy steps 1–3. Never half-complete: the deploy runs as three scripts with strict error
 handling.
-- **Stage** backs up both files, installs the blueprint and changes the instance. On any error it restores the
-  backups before anything is applied.
-- **Apply** reloads and verifies. On a failed check it restores the backups and reloads again.
-- **Rollback** stands alone and takes the printed stamp, so it works from a fresh shell.
+- **Stage** backs up both files, installs the blueprint and changes the instance.
+  - On any error or signal (INT, TERM, HUP) it restores the backups before anything is applied.
+  - It reports `RESTORED` or `RESTORE FAILED`, so a dropped SSH master cannot pass for a clean state.
+  - It compares `check_config` with a run made before it changed anything, so an existing site problem is not
+    blamed on this deploy.
+- **Apply** reloads and verifies.
+  - The automation must be `on` and re-created by the reload: its `last_changed` comes after the reload. HA skips a
+    reload on invalid YAML and still shows `on`.
+  - It reads only the log lines written after the reload, counted by line, not by time.
+  - On any failure, error or signal after the reload it rolls back and reloads again.
+- **Rollback** stands alone, takes the printed stamp, and requires the automation to be `on` afterwards.
+
+Run stage and apply with an explicit Bash timeout of at least 600000 ms: stage runs `check_config` twice, and the
+default 120 s would kill it.
 
 All four scripts run against the laptop checkout on `master` at the merged commit. They use the SSH ControlMaster
 (`~/.ssh/cm/lav918-d`) and the HA API (token `~/.config/hass-lav918-token`). If `ssh -O check` reports the master
@@ -1751,15 +1804,25 @@ sha256sum "$REPO/automation/cabin_auto_lock.yaml"
 ssh -O check -S "$SOCK" "$HOST"
 for e in lock.joachim_cabin switch.joachim_cabin_auto_lock binary_sensor.joachim_cabin_passage_mode \
          input_datetime.hytta_vacancy_not_before input_datetime.hytta_passage_until automation.hytta_auto_lock_policy; do
-  curl -sf -H "Authorization: Bearer $TOK" "$HA/api/states/$e" \
+  curl -sf --max-time 20 -H "Authorization: Bearer $TOK" "$HA/api/states/$e" \
     | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["entity_id"], d["state"], d["last_changed"])'
 done
+echo "instance inputs (record them: B9 restores M, P, night and the night time from here):"
+ssh -S "$SOCK" -o ConnectTimeout=10 "$HOST" "sudo docker exec -i homeassistant python3 -" <<'PY'
+import yaml
+autos = yaml.safe_load(open("/config/automations.yaml")) or []
+for a in autos:
+    if str(a.get("id")) == "cabin_auto_lock_hytta":
+        for k, v in sorted(a["use_blueprint"]["input"].items()):
+            print(f"  {k}: {v}")
+PY
 ```
 
 ```bash
 #!/usr/bin/env bash
 # Amendment 2 deploy, step 2 of 3: back up, install the blueprint, drop passage_slack from the instance, check_config.
-# Applies nothing (no reload). Prints STAMP=...; on any failure after the backups it restores both and exits non-zero.
+# Applies nothing (no reload). Prints STAMP=...; on any failure or signal after the backups it restores both and says
+# whether the restore worked. Run it with a timeout of at least 600 s (check_config runs twice).
 #   bash deploy_stage.sh ~/Development/jmgiaever/home-assistant-blueprints/automation/cabin_auto_lock.yaml
 set -Eeuo pipefail
 BP=$1
@@ -1767,17 +1830,25 @@ C=/var/snap/docker/common/var-lib-docker/volumes/homeassistant-config/_data
 SOCK="$HOME/.ssh/cm/lav918-d"
 HOST=giaever-online@192.168.254.254
 cab() { ssh -S "$SOCK" -o ConnectTimeout=10 "$HOST" "$@"; }
+check_config() { cab "sudo docker exec homeassistant python3 -m homeassistant --script check_config -c /config 2>&1 | tail -40"; }
+problems() { grep -iE 'error|invalid|failed' | sort -u || true; }
 
 ssh -O check -S "$SOCK" "$HOST"
+baseline=$(check_config)
 STAMP=$(date +%Y%m%d-%H%M%S)
 echo "STAMP=$STAMP"
 cab "sudo cp -a $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml.bak-$STAMP && sudo cp -a $C/automations.yaml $C/automations.yaml.bak-$STAMP"
 
 restore() {
-  echo "FAILED: restoring the backups bak-$STAMP (nothing was reloaded)"
-  cab "sudo cp -a $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml.bak-$STAMP $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml && sudo cp -a $C/automations.yaml.bak-$STAMP $C/automations.yaml"
+  trap - ERR INT TERM HUP
+  if cab "sudo cp -a $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml.bak-$STAMP $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml && sudo cp -a $C/automations.yaml.bak-$STAMP $C/automations.yaml"; then
+    echo "FAILED; RESTORED the backups bak-$STAMP. Nothing was reloaded."
+  else
+    echo "FAILED; RESTORE FAILED. Do not reload anything on HA; run deploy_rollback.sh $STAMP as soon as the SSH master is back."
+  fi
+  exit 1
 }
-trap restore ERR
+trap restore ERR INT TERM HUP
 
 cab "sudo tee $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml >/dev/null" < "$BP"
 remote=$(cab "sudo sha256sum $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml" | cut -c1-64)
@@ -1800,55 +1871,65 @@ yaml.safe_dump(autos, open(P, "w"), allow_unicode=True, sort_keys=False)
 print("instance inputs:", sorted(inst["use_blueprint"]["input"]))
 PY
 
-out=$(cab "sudo docker exec homeassistant python3 -m homeassistant --script check_config -c /config 2>&1 | tail -20")
-echo "$out"
-if grep -qiE 'failed config|invalid config|error' <<<"$out"; then false; fi
-trap - ERR
-echo "STAGED OK, STAMP=$STAMP. Nothing applied yet: next, bash deploy_apply.sh $STAMP"
+after=$(check_config)
+echo "$after"
+new_problems=$(comm -13 <(problems <<<"$baseline") <(problems <<<"$after"))
+if [ -n "$new_problems" ]; then
+  echo "check_config reports new problems:"
+  echo "$new_problems"
+  false
+fi
+trap - ERR INT TERM HUP
+echo "STAGED OK, STAMP=$STAMP. Nothing is applied yet: next, bash deploy_apply.sh $STAMP."
+echo "If you stop here instead, run deploy_rollback.sh $STAMP: any later automation reload would apply the staged files."
 ```
 
 ```bash
 #!/usr/bin/env bash
-# Amendment 2 deploy, step 3 of 3: reload and verify. On a failed check it runs deploy_rollback.sh STAMP and exits 1.
+# Amendment 2 deploy, step 3 of 3: reload and verify. On any failed check, error or signal from the reload on, it runs
+# deploy_rollback.sh STAMP and exits 1. Run it with a timeout of at least 600 s.
 #   bash deploy_apply.sh STAMP        (STAMP as printed by deploy_stage.sh)
-set -euo pipefail
+set -Eeuo pipefail
 STAMP=$1
 HA=http://192.168.254.254:8123
 TOK=$(tr -d '\r\n ' < "$HOME/.config/hass-lav918-token")
 DOOR="lock.joachim_cabin switch.joachim_cabin_auto_lock binary_sensor.joachim_cabin_passage_mode input_datetime.hytta_passage_until"
-state() {
-  curl -sf -H "Authorization: Bearer $TOK" "$HA/api/states/$1" \
-    | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], d["last_changed"])'
-}
+api() { curl -sf --max-time 20 -H "Authorization: Bearer $TOK" "$@"; }
+state() { api "$HA/api/states/$1" | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], d["last_changed"])'; }
 
 before=$(for e in $DOOR; do echo "$e $(state "$e")"; done)
-since=$(date -u +%Y-%m-%dT%H:%M:%S)
-curl -sf -o /dev/null -X POST -H "Authorization: Bearer $TOK" "$HA/api/services/automation/reload"
+log_lines_before=$(api "$HA/api/error_log" | wc -l)
+since=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+
+rollback() {
+  trap - ERR INT TERM HUP
+  echo "CHECK FAILED: restoring bak-$STAMP and reloading"
+  bash "$(dirname "$0")/deploy_rollback.sh" "$STAMP" || echo "ROLLBACK FAILED: see the lines above"
+  exit 1
+}
+trap rollback ERR INT TERM HUP
+
+api -o /dev/null -X POST "$HA/api/services/automation/reload"
 sleep 15
 after=$(for e in $DOOR; do echo "$e $(state "$e")"; done)
 auto=$(state automation.hytta_auto_lock_policy)
-log=$(curl -sf -H "Authorization: Bearer $TOK" "$HA/api/error_log" | python3 -c '
-import sys
-from datetime import datetime, timezone
-since = datetime.fromisoformat(sys.argv[1]).replace(tzinfo=timezone.utc)
-for line in sys.stdin:
-    try:
-        t = datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S").astimezone(timezone.utc)
-    except ValueError:
-        continue
-    if t >= since and (" ERROR " in line or " WARNING " in line) and any(
-            k in line for k in ("hytta_auto_lock", "cabin_auto_lock", "blueprint")):
-        print(line.rstrip()[:200])
-' "$since")
+log=$(api "$HA/api/error_log" | tail -n +"$((log_lines_before + 1))" | grep -E ' (ERROR|WARNING) ' \
+        | grep -E 'hytta_auto_lock|cabin_auto_lock|blueprint|homeassistant\.config|automation' || true)
 echo "automation: $auto"
 echo "door entities before the reload:"; echo "$before"
 echo "door entities after the reload:"; echo "$after"
 echo "new log lines: ${log:-none}"
-if [[ $auto != on* || -n $log ]]; then
-  echo "CHECK FAILED: restoring bak-$STAMP and reloading"
-  bash "$(dirname "$0")/deploy_rollback.sh" "$STAMP"
-  exit 1
-fi
+# The instance changed, so a real reload re-creates the entity: its last_changed must be after the reload started.
+python3 -c '
+import sys
+from datetime import datetime, timedelta
+state, changed = sys.argv[1].split(" ", 1)
+fresh = datetime.fromisoformat(changed) >= datetime.fromisoformat(sys.argv[2]) - timedelta(seconds=5)
+print("automation re-created by the reload:", fresh)
+sys.exit(0 if state == "on" and fresh else 1)
+' "$auto" "$since"
+[ -z "$log" ]
+trap - ERR INT TERM HUP
 if [ "$before" != "$after" ]; then
   echo "NOTE: a door entity changed during the reload window; look at the automation trace before going on"
 fi
@@ -1857,7 +1938,7 @@ echo "APPLIED OK"
 
 ```bash
 #!/usr/bin/env bash
-# Restore the backups bak-STAMP (blueprint and automations.yaml), reload, confirm the automation is on.
+# Restore the backups bak-STAMP (blueprint and automations.yaml), reload, and require the automation to be on.
 #   bash deploy_rollback.sh STAMP
 set -euo pipefail
 STAMP=$1
@@ -1870,11 +1951,17 @@ TOK=$(tr -d '\r\n ' < "$HOME/.config/hass-lav918-token")
 ssh -O check -S "$SOCK" "$HOST"
 ssh -S "$SOCK" -o ConnectTimeout=10 "$HOST" \
   "sudo cp -a $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml.bak-$STAMP $C/blueprints/automation/jmgiaever/cabin_auto_lock.yaml && sudo cp -a $C/automations.yaml.bak-$STAMP $C/automations.yaml"
-curl -sf -o /dev/null -X POST -H "Authorization: Bearer $TOK" "$HA/api/services/automation/reload"
+curl -sf --max-time 20 -o /dev/null -X POST -H "Authorization: Bearer $TOK" "$HA/api/services/automation/reload"
 sleep 15
-curl -sf -H "Authorization: Bearer $TOK" "$HA/api/states/automation.hytta_auto_lock_policy" \
-  | python3 -c 'import sys, json; d = json.load(sys.stdin); print("automation after rollback:", d["state"], d["last_changed"])'
-echo "ROLLED BACK to bak-$STAMP"
+st=$(curl -sf --max-time 20 -H "Authorization: Bearer $TOK" "$HA/api/states/automation.hytta_auto_lock_policy" \
+       | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d["state"], d["last_changed"])')
+echo "automation after the rollback: $st"
+if [[ $st == on* ]]; then
+  echo "ROLLED BACK to bak-$STAMP"
+else
+  echo "ROLLBACK INCOMPLETE: the files are restored but the automation is not on; check HA before anything else"
+  exit 1
+fi
 ```
 
 - [ ] **Step 2: Preflight (read-only).** Run `bash <scratchpad>/deploy_preflight.sh`.
@@ -1882,9 +1969,10 @@ echo "ROLLED BACK to bak-$STAMP"
   - `## master` with no changed files, and `HEAD` equal to the merge commit the user named;
   - the master check prints `Master running`;
   - the lock, the switch and the passage sensor are not `unavailable`;
-  - both helpers are present and the automation is `on`.
+  - both helpers are present and the automation is `on`;
+  - the instance inputs are printed.
 
-  Record *W*, *H*, the door and the sensor in the acceptance file. Prefer a moment with
+  Record *W*, *H*, the door, the sensor and the instance inputs in the acceptance file. B9 restores from these. Prefer a moment with
   *W* = `2000-01-01 00:00:00` (cabin settled). If an amendment-1 window is live, the first entry after its old end
   costs one credential (spec §8 step 1): note it; it is not a reason to stop.
 - [ ] **Step 3: Stage (nothing applied).** Run
@@ -1893,18 +1981,22 @@ echo "ROLLED BACK to bak-$STAMP"
   - `STAMP=…` (record it);
   - the remote and local hashes are equal;
   - `instance inputs:` lists no `passage_slack`;
-  - `check_config` shows no error;
-  - the last line is `STAGED OK`.
+  - `check_config` reports no new problems;
+  - the output ends with `STAGED OK`.
 
-  On `FAILED` the backups are already restored and nothing was reloaded: stop and report.
+  If the output says `FAILED; RESTORED`, nothing changed and nothing was reloaded: stop and report. If it says
+  `RESTORE FAILED`, the staged files are still on the Pi: reload nothing, and run `deploy_rollback.sh <STAMP>` as soon
+  as the SSH master is back. If you stop after `STAGED OK` for any reason, run `deploy_rollback.sh <STAMP>`.
 - [ ] **Step 4: Apply.** Run `bash <scratchpad>/deploy_apply.sh <STAMP>`.
   Expected:
   - `automation: on …`;
+  - `automation re-created by the reload: True`;
   - no new log lines;
   - the door entities are the same before and after the reload, so no lock call happened at the reload;
   - `APPLIED OK`.
 
-  On `CHECK FAILED` the script has already rolled back and reloaded: stop and report. A `NOTE` about a changed door
+  On `CHECK FAILED` the script has already rolled back and reloaded: stop and report what `ROLLED BACK` or
+  `ROLLBACK INCOMPLETE` says. A `NOTE` about a changed door
   entity means somebody used the door during the 15 s window: read the automation trace before going on.
 - [ ] **Step 5: Record the deploy** in a new `docs/superpowers/acceptance/<deploy date YYYY-MM-DD>-cabin-auto-lock-day-window.md`.
   Include the blueprint sha256, the merged commit, the stamp, the times and the preflight state. Commit it with
@@ -1925,6 +2017,8 @@ echo "ROLLED BACK to bak-$STAMP"
 - Lock-clock times: `uv run python scripts/cabin_field/fetch.py records OUT.json START END`. Keep calls ≥ 190 s
   apart; passcodes are redacted by the script.
 - HA times: `uv run python scripts/cabin_field/fetch.py history OUT.json START END` and the automation traces.
+  The instance keeps only its last 5 traces, so pull the trace of a check (WebSocket `trace/list` and `trace/get`)
+  within a minute of it.
 - Write the outputs to this session's scratchpad, never into the repository.
 
 | # | Check | Steps | Expected |
@@ -1938,7 +2032,7 @@ echo "ROLLED BACK to bak-$STAMP"
 | B7 | Second unlock | occupy; then a fingerprint unlock while the window is live | no write (the trace shows `window_due` false); the door stays open; no `Auto Lock` |
 | B8 | Gateway unplugged at the settle | occupy with the door unlocked; no automation reload in the 10 min before *H*; unplug; stay quiet | at *H* the bolt call raises (or "settle pending"); the stuck-clear notification from the first tick at or after *H* + 5 min, with exactly one push; replug → the next tick locks, clears and dismisses |
 | B9 | Restore | the instance back to its preflight `motion_delay`, `presence_delay`, `night_enabled` and `night_time` (45, 20, off, 23:00:00 at the 2026-09-23 deploy); reload | the values confirmed in a trace; `passage_slack` absent |
-| B10 | Field week (passive; the 7 days after the deploy day) | `fetch.py history` and `fetch.py records` for those 7 days (records in pages if the script warns of a full page), then `uv run python scripts/cabin_field/field_week.py HISTORY.json RECORDS.json` (add `--night HH:MM` if night was on) | (a) unexplained relocks: **0** (the amendment-1 week: 14); (b) enabling writes while the sensor read `on`: **0** (199); (c) writes per stay: 1, plus 1 per occupied midnight, plus repairs; (d) `notify_actions` pushes with their causes, from the HA log (none expected: the Hytta instance has no `notify_actions`); (e) the renewal times after 23:59 (V10) |
+| B10 | Field week (passive; the 7 days after the deploy day) | `fetch.py history` and `fetch.py records` for those 7 days (records in pages if the script warns of a full page), then `uv run python scripts/cabin_field/field_week.py HISTORY.json RECORDS.json` (add `--night HH:MM` if night was on) | (a) unexplained relocks: **0** (the amendment-1 week: 14). This is the measure. (b) *W* changes while the sensor read `on`: 0 (the amendment-1 week: 199). Report it as a proxy: same-value rewrites are invisible to it. (c) *W* changes per stay, with the same blind spot. (d) `notify_actions` pushes with their causes, from the HA log; none expected, because the Hytta instance has no `notify_actions`. (e) the renewal times after 23:59 (V10) |
 
 Report every number measured; anything not measured is reported as not verified. Record the results in the Task 7
 file and commit:
