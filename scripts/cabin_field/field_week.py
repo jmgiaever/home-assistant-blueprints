@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from bisect import bisect_right
 from datetime import datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
@@ -99,7 +100,13 @@ def main() -> int:
     ap.add_argument("records")
     ap.add_argument("--night", help="the night time HH:MM, when night was enabled during the week")
     args = ap.parse_args()
-    result = analyse(json.load(open(args.history)), json.load(open(args.records)), args.night)
+    history = json.load(open(args.history))
+    missing = [entity for entity in (PASSAGE, W) if not _series(history, entity)]
+    if missing:
+        print(f"ERROR: {args.history} holds no states of {', '.join(missing)}; the metrics would read falsely low",
+              file=sys.stderr)
+        return 2
+    result = analyse(history, json.load(open(args.records)), args.night)
     print(f"(a) unexplained firmware relocks: {len(result['unexplained_relocks'])}  {result['unexplained_relocks']}")
     print(f"(b) W changes while the sensor read on (proxy; same-value rewrites are invisible): "
           f"{len(result['w_changes_while_on'])}  {result['w_changes_while_on']}")

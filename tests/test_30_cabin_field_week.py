@@ -1,9 +1,11 @@
 """scripts/cabin_field/: the B10 field-week metrics on a synthetic day, and passcode redaction (amendment 2, D48)."""
 
+import json
 import importlib.util
 import pathlib
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+import pytest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("field_week", REPO / "scripts" / "cabin_field" / "field_week.py")
@@ -86,3 +88,31 @@ def test_fetch_redacts_every_passcode() -> None:
             {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "keyboard_pwd": ""},
             {"record_type": "FINGERPRINT_UNLOCK"}]
     assert [r.get("keyboard_pwd") for r in fetch.redact(recs)] == ["<redacted>", "", None]
+
+
+def test_field_week_a_relock_after_an_unlock_made_while_the_window_was_live_is_unexplained() -> None:
+    """The gateway unlock at 10:00:40 came while the sensor read on: it starts no countdown, so it explains nothing."""
+    records = RECORDS + [{"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 10, 1, 10)}]
+    assert lock_clock(17, 10, 1, 10) in field_week.analyse(history(PASSAGE, W), records)["unexplained_relocks"]
+
+
+def test_field_week_refuses_a_history_without_the_passage_sensor_or_w(monkeypatch, tmp_path, capsys) -> None:
+    records = tmp_path / "records.json"
+    records.write_text(json.dumps(RECORDS))
+    for name, hist in (("no_passage", history([], W)), ("no_w", history(PASSAGE, []))):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(hist))
+        monkeypatch.setattr("sys.argv", ["field_week.py", str(path), str(records)])
+        assert field_week.main() == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.count("ERROR:") == 2
+
+
+def test_fetch_refuses_an_unknown_kind_before_any_call(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(fetch, "history", lambda *a: pytest.fail("history() was called"))
+    monkeypatch.setattr(fetch, "records", lambda *a: pytest.fail("records() was called"))
+    out = tmp_path / "out.json"
+    monkeypatch.setattr("sys.argv", ["fetch.py", "histroy", str(out), "2026-10-17T00:00:00+02:00", "2026-10-18T00:00:00+02:00"])
+    assert fetch.main() == 2
+    assert not out.exists()

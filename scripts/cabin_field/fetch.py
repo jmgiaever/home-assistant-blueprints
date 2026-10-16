@@ -5,7 +5,8 @@
     uv run python scripts/cabin_field/fetch.py records OUT.json START END
 
 START and END are ISO times with an offset (2026-10-17T00:00:00+02:00).
-history: the recorder (REST /api/history/period, every state change) for the entities below.
+history: the recorder (REST /api/history/period, every state change) for the entities below, states only
+(no_attributes): the analysis reads none, and the person entities' attributes hold locations.
 records: the lock's own records (ttlock.list_records, page size 200). This is one cloud call: never run it more
 often than every 190 s. Every passcode is replaced by "<redacted>" before anything is written or printed.
 The HA token is read from ~/.config/hass-lav918-token and never printed.
@@ -46,7 +47,7 @@ def _token() -> str:
 
 def history(start: str, end: str) -> list:
     query = urllib.parse.urlencode({"filter_entity_id": ",".join(ENTITIES), "end_time": end,
-                                    "significant_changes_only": "0"})
+                                    "significant_changes_only": "0", "no_attributes": "1"})
     req = urllib.request.Request(f"{HA}/api/history/period/{urllib.parse.quote(start)}?{query}",
                                  headers={"Authorization": f"Bearer {_token()}"})
     with urllib.request.urlopen(req, timeout=120) as r:
@@ -74,6 +75,9 @@ def records(start: str, end: str) -> list:
 
 def main() -> int:
     kind, out, start, end = sys.argv[1:5]
+    if kind not in ("history", "records"):
+        print(__doc__, file=sys.stderr)
+        return 2
     data = history(start, end) if kind == "history" else records(start, end)
     json.dump(data, open(out, "w"), indent=1)
     print(f"{kind}: {len(data)} {'series' if kind == 'history' else 'records'} → {out}")
