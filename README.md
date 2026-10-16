@@ -12,14 +12,17 @@ or newer) and Home Assistant 2025.4 or newer.
 
 | State | On the lock | When |
 |---|---|---|
-| **Occupied** | a passage window from the arrival until the vacancy timer plus a slack; auto-lock stays armed | any successful unlock (fingerprint, code, app). The first unlock of a stay still auto-locks once and is undone; every later unlock stays unlocked |
+| **Occupied** | a passage window from the arrival until 23:59 (or the night time); auto-lock stays armed | any successful unlock (fingerprint, code, app). The first unlock of a stay still auto-locks once and is undone; every later unlock that day stays unlocked |
 | **Resting** | window ended; bolt locked if "lock the bolt when resting" (default on) | M minutes after the last living-area motion while someone is home or the bedroom was active |
 | **Vacant** | window ended, bolt locked | M minutes after the last living-area motion with nobody home and the bedroom quiet, or at once on an explicit lock (keypad lock key, app, dashboard, voice), or at the night time |
 
-Why a passage window: the lock's own firmware ends it, so if Home Assistant, the gateway or the network dies during
-a stay the door still locks at the last deadline that was written, at the latest at 23:59 (or at the night time).
-Every failure leans towards locked: a failed write leaves the normal auto-lock in force. The blueprint never
-disables auto-lock and never unlocks the door except to undo the lock's own countdown within 90 s of an arrival.
+Why a passage window: the lock's own firmware ends it, so if Home Assistant, the gateway or the network fails during
+a stay the door still locks when the window ends, at 23:59 (or at the night time). Home Assistant ends it earlier,
+at the settle, once the cabin goes quiet. If Home Assistant cannot end it (it is down, or the gateway is unplugged),
+an unlocked door stays unlocked until 23:59 or the night time. The window is written once per arrival and never
+rewritten while it is live: rewriting a live window sometimes made the lock relock an open door. A failed write
+leaves the normal auto-lock in force. The blueprint never disables auto-lock and never unlocks the door except to
+undo the lock's own countdown within 90 s of an arrival.
 
 **Enabling this blueprint takes over the lock's passage-mode schedule.** Guest hours set in the TTLock app are
 overwritten; the lock holds one schedule.
@@ -44,20 +47,20 @@ overwritten; the lock holds one schedule.
 | Lock | last-operator sensor | none | only with a trusted-operator list |
 | Timers | vacancy helper, passage window helper | required | the two `input_datetime` helpers from step 1 |
 | Timers | motion delay M / presence delay P | 45 min / 20 min | |
-| Timers | passage slack | 15 min | how far past the timer the lock's own deadline is written; also the write rate (at most one per slack while people move) |
 | Timers | armed seconds S | 30 s | re-armed only when a settle finds auto-lock disabled |
 | Resting policy | lock the bolt | on | off leaves an unlocked door unlocked while the household is here but quiet |
 | Occupancy | activity motion sensors | none | living areas: keep the door free |
 | Occupancy | resting motion sensors | none | bedrooms: mark the cabin as resting, never keep the door free |
 | Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; a change that starts or ends on the site postpones settling by P; presence marks resting; never keeps the door unlocked |
 | Occupancy | trusted operators | none | names as shown by the last-operator sensor; empty = anyone |
-| Night | lock at night / night time | off / 23:00 | also caps the window |
+| Night | lock at night / night time | off / 23:00 | also ends the window (rounded down to the minute) |
 | Safety | undo stale countdown / window | on / 90 s | |
-| Safety | on failure | none | actions after a failed settle, and every 5 minutes while an arrival window cannot be written (a persistent notification is always created) |
+| Safety | on failure | none | actions after a failed settle, every 5 minutes while an arrival window cannot be written during a stay, and once when a settle cannot end the window (a persistent notification is always created) |
 | State output | state helper, on occupied / resting / vacant | none | the `input_select` from step 2 and hooks |
 
-Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md` and
-`docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1).
+Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md`,
+`docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1) and
+`docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md` (amendment 2).
 
 ## Motion detected lights (`automation/motion_detected_lights.yaml`)
 
