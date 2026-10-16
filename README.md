@@ -20,9 +20,9 @@ Why a passage window: the lock's own firmware ends it, so if Home Assistant, the
 a stay the door still locks when the window ends, at 23:59 (or at the night time). Home Assistant ends it earlier,
 at the settle, once the cabin goes quiet. If Home Assistant cannot end it (it is down, or the gateway is unplugged),
 an unlocked door stays unlocked until 23:59 or the night time. The window is written once per arrival and never
-rewritten while it is live: rewriting a live window sometimes made the lock relock an open door. A failed write
-leaves the normal auto-lock in force. The blueprint never disables auto-lock and never unlocks the door except to
-undo the lock's own countdown within 90 s of an arrival.
+rewritten while it is live: in the field, rewrites of a live window coincided with the lock relocking an open door.
+A failed write leaves the normal auto-lock in force. The blueprint never disables auto-lock and never unlocks the
+door except to undo the lock's own countdown within 90 s of an arrival.
 
 **Enabling this blueprint takes over the lock's passage-mode schedule.** Guest hours set in the TTLock app are
 overwritten; the lock holds one schedule.
@@ -31,7 +31,8 @@ overwritten; the lock holds one schedule.
 
 1. **Create two `input_datetime` helpers** with *date and time* (Settings → Devices & services → Helpers → Create
    helper → Date and/or time), one pair per lock: "vacancy not before" and "passage window until". They make the
-   timers restart-proof. The second one reads `2000-01-01 00:00` while no window is written; leave it alone.
+   timers restart-proof. The second one reads `2000-01-01 00:00` while no window is written, and `2000-07-01 00:00`
+   after a Home Assistant start until the lock has confirmed it holds no window; leave it alone.
 2. Optional: **create an `input_select` helper** with exactly the options `occupied`, `resting`, `vacant` if you
    want other automations (heating, lights) to follow the cabin state. The blueprint writes it and never reads it.
 3. Make sure the TTLock integration's webhook is registered (Settings → Integrations → TTLock → "Webhook registered"),
@@ -53,9 +54,9 @@ overwritten; the lock holds one schedule.
 | Occupancy | resting motion sensors | none | bedrooms: mark the cabin as resting, never keep the door free |
 | Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; a change that starts or ends on the site postpones settling by P; presence marks resting; never keeps the door unlocked |
 | Occupancy | trusted operators | none | names as shown by the last-operator sensor; empty = anyone |
-| Night | lock at night / night time | off / 23:00 | also ends the window (rounded down to the minute) |
+| Night | lock at night / night time | off / 23:00 | also ends a window written before it (rounded down to the minute); a window written after it runs to 23:59 |
 | Safety | undo stale countdown / window | on / 90 s | |
-| Safety | on failure | none | actions after a failed settle, every 5 minutes while an arrival window cannot be written during a stay, and once when a settle cannot end the window (a persistent notification is always created) |
+| Safety | on failure | none | actions after a failed settle; every 5 minutes while an arrival window cannot be written during a stay; once, 5–10 minutes after the settle time, when a settle cannot end the window, but not while the lock or its auto-lock switch is unavailable, nor after a restart or reload past that time (a persistent notification is always created) |
 | State output | state helper, on occupied / resting / vacant | none | the `input_select` from step 2 and hooks |
 
 Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md`,

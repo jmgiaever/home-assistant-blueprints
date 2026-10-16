@@ -143,7 +143,7 @@ class FakeTTLock:
         self.refresh_passage()
 
     def set_passage(self, on: bool) -> None:
-        """Force the sensor regardless of the held schedule (a stale or foreign window)."""
+        """Force the sensor (a stale or foreign window) until the next event() or refresh_passage() recomputes it."""
         self.hass.states.async_set(PASSAGE, "on" if on else "off")
 
     # ---- assertions ----

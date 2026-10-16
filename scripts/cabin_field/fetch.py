@@ -8,7 +8,8 @@ START and END are ISO times with an offset (2026-10-17T00:00:00+02:00).
 history: the recorder (REST /api/history/period, every state change) for the entities below, states only
 (no_attributes): the analysis reads none, and the person entities' attributes hold locations.
 records: the lock's own records (ttlock.list_records, page size 200). This is one cloud call: never run it more
-often than every 190 s. Every passcode is replaced by "<redacted>" before anything is written or printed.
+often than every 190 s. Only record_type, success, lock_date and server_date are kept (the analysis reads the first
+three, and server_date checks the lock's clock), so no passcode or user name is written or printed.
 The HA token is read from ~/.config/hass-lav918-token and never printed.
 """
 
@@ -22,6 +23,7 @@ import urllib.request
 
 HA = "http://192.168.254.254:8123"
 LOCK = "lock.joachim_cabin"
+KEEP = ("record_type", "success", "lock_date", "server_date")
 ENTITIES = [
     "sensor.joachim_cabin_last_trigger",
     "sensor.joachim_cabin_last_operator",
@@ -68,6 +70,7 @@ def records(start: str, end: str) -> list:
                                  headers={"Authorization": f"Bearer {_token()}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as r:
         recs = redact(json.load(r)["service_response"]["records"][LOCK])
+    recs = [{k: rec[k] for k in KEEP if k in rec} for rec in recs]
     if len(recs) >= 200:
         print("WARNING: 200 records, the page is full; split the period", file=sys.stderr)
     return recs

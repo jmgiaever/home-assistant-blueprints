@@ -85,7 +85,8 @@ blueprint:
             A second input_datetime helper WITH date and time, one per lock. It stores "passage window until",
             the end of the window this automation last wrote to the lock (23:59 or the night time), and
             survives restarts.
-            2000-01-01 00:00 means "no window"; never edit it by hand.
+            2000-01-01 00:00 means "no window", and 2000-07-01 00:00 "start-up clear pending"; never edit it by
+            hand.
           selector:
             entity:
               filter:
@@ -193,8 +194,9 @@ blueprint:
         night_time:
           name: Night time
           description: >-
-            When night is on, the door locks at this time and the passage window ends then (rounded down to the
-            minute). It is the only setting that ends the window before 23:59.
+            When night is on, the door locks at this time. A passage window written before it ends at it (rounded
+            down to the minute); one written after it runs to 23:59. It is the only setting that ends the window
+            before 23:59.
           default: "23:00:00"
           selector:
             time: {}
@@ -422,7 +424,7 @@ actions:
           entity_id: "{{ passage_helper }}"
         data:
           datetime: "2000-07-01 00:00:00"
-  # ---- arrival-window failure: a lazy projection, evaluated before the attempt (D37) ----
+  # ---- arrival-window failure: a lazy projection, evaluated before the attempt (D37, D49) ----
   - if:
       - condition: template
         value_template: "{{ window_failed }}"
@@ -433,14 +435,15 @@ actions:
           title: "Cabin auto-lock: arrival window failed"
           message: >-
             The passage window for {{ lock_entity }} could not be written (gateway or cloud). The door
-            auto-locks after every unlock until it succeeds; retrying every 5 minutes and on every unlock.
+            auto-locks after every unlock until it succeeds. While the cabin is occupied this retries every
+            5 minutes and on every unlock; once it has settled, at the next unlock.
       - if:
           - condition: template
             value_template: "{{ trigger.id == 'safety_net' }}"
         then:
           - sequence: !input notify_actions
             continue_on_error: true
-  # ---- a settle could not end the window (the clear keeps failing): tell the household (D37) ----
+  # ---- a settle could not end the window (the clear keeps failing): tell the household (D37, D49) ----
   - if:
       - condition: template
         value_template: "{{ clear_failed }}"

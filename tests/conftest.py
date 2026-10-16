@@ -93,9 +93,9 @@ DEFAULT_INPUTS: dict = {
 def fixed_wall_clock(freezer):
     """Every test starts on Wednesday 2026-09-23 at 14:00 in the time zone in force when this fixture runs, which is
     before the harness sets US/Pacific: a test that does not move the clock again runs at 07:00 local. The suite must
-    never depend on the real clock:
-    within an hour of midnight the arrival window is clamped to 23:59 and the 00:00 tick reopens it, which
-    changes the call sequences the settle tests assert (found 2026-09-23 at 23:2x harness time)."""
+    never depend on the real clock: the window end (23:59 or the night time) and the midnight renewal depend on
+    the time of day, and so do the call sequences the tests assert (amendment 1 found this at 23:2x harness time
+    on 2026-09-23)."""
     freezer.move_to(datetime(2026, 9, 23, 14, 0, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE))
 
 

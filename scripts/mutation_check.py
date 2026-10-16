@@ -259,6 +259,10 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("renew or repair after the cabin settled",
      "{{ automation_age >= 120 and exec_ts < h_now and (repair or renew) }}",
      "{{ automation_age >= 120 and (repair or renew) }}"),
+    # whole-branch review (M5): the repair's bound before W replaced amendment 1's night guard for the tick
+    ("repair a window that has already ended",
+     "{{ not w_none and sensor_off and exec_ts < w_ts }}",
+     "{{ not w_none and sensor_off }}"),
 ]
 
 

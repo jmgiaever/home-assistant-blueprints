@@ -2,7 +2,9 @@
 
 import json
 import importlib.util
+import io
 import pathlib
+import urllib.parse
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 import pytest
@@ -116,3 +118,36 @@ def test_fetch_refuses_an_unknown_kind_before_any_call(monkeypatch, tmp_path) ->
     monkeypatch.setattr("sys.argv", ["fetch.py", "histroy", str(out), "2026-10-17T00:00:00+02:00", "2026-10-18T00:00:00+02:00"])
     assert fetch.main() == 2
     assert not out.exists()
+
+
+def test_field_week_the_countdown_explains_a_relock_up_to_40_s_after_the_unlock() -> None:
+    records = [{"record_type": "PASSWORD_UNLOCK", "success": True, "lock_date": lock_clock(17, 9, 40, 0)},   # sensor off
+               {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 9, 40, 40)},
+               {"record_type": "AUTOMATIC_LOCK_TIMEOUT", "success": True, "lock_date": lock_clock(17, 9, 40, 41)}]
+    assert field_week.analyse(history(PASSAGE, W), records)["unexplained_relocks"] == [lock_clock(17, 9, 40, 41)]
+
+
+def test_fetch_history_asks_for_states_only(monkeypatch) -> None:
+    urls = []
+
+    def urlopen(req, timeout):
+        urls.append(req.full_url)
+        return io.BytesIO(b"[]")
+
+    monkeypatch.setattr(fetch, "_token", lambda: "token")
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", urlopen)
+    assert fetch.history("2026-10-17T00:00:00+02:00", "2026-10-18T00:00:00+02:00") == []
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(urls[0]).query)
+    assert query["no_attributes"] == ["1"]
+    assert query["significant_changes_only"] == ["0"]
+
+
+def test_fetch_records_keeps_only_what_the_analysis_reads(monkeypatch) -> None:
+    rec = {"id": 1, "lock_id": 2, "username": "someone", "keyboard_pwd": "112233", "record_type": "PASSWORD_UNLOCK",
+           "success": True, "lock_date": lock_clock(17, 8, 0, 0), "server_date": lock_clock(17, 8, 0, 3)}
+    body = json.dumps({"changed_states": [], "service_response": {"records": {fetch.LOCK: [rec]}}}).encode()
+    monkeypatch.setattr(fetch, "_token", lambda: "token")
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(body))
+    assert fetch.records("2026-10-17T00:00:00+02:00", "2026-10-18T00:00:00+02:00") == [
+        {"record_type": "PASSWORD_UNLOCK", "success": True, "lock_date": lock_clock(17, 8, 0, 0),
+         "server_date": lock_clock(17, 8, 0, 3)}]
