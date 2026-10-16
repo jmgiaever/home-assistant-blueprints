@@ -32,7 +32,7 @@ overwritten; the lock holds one schedule.
 1. **Create two `input_datetime` helpers** with *date and time* (Settings → Devices & services → Helpers → Create
    helper → Date and/or time), one pair per lock: "vacancy not before" and "passage window until". They make the
    timers restart-proof. The second one reads `2000-01-01 00:00` while no window is written, and `2000-07-01 00:00`
-   after a Home Assistant start until the lock has confirmed it holds no window; leave it alone.
+   after a Home Assistant start until the next settle or arrival replaces it; leave it alone.
 2. Optional: **create an `input_select` helper** with exactly the options `occupied`, `resting`, `vacant` if you
    want other automations (heating, lights) to follow the cabin state. The blueprint writes it and never reads it.
 3. Make sure the TTLock integration's webhook is registered (Settings → Integrations → TTLock → "Webhook registered"),
@@ -56,7 +56,7 @@ overwritten; the lock holds one schedule.
 | Occupancy | trusted operators | none | names as shown by the last-operator sensor; empty = anyone |
 | Night | lock at night / night time | off / 23:00 | also ends a window written before it (rounded down to the minute); a window written after it runs to 23:59 |
 | Safety | undo stale countdown / window | on / 90 s | |
-| Safety | on failure | none | actions after a failed settle; every 5 minutes while an arrival window cannot be written during a stay; once, 5–10 minutes after the settle time, when a settle cannot end the window, but not while the lock or its auto-lock switch is unavailable, nor after a restart or reload past that time (a persistent notification is always created) |
+| Safety | on failure | none | actions after a failed settle; every 5 minutes while an arrival window cannot be written during a stay; once, 5–10 minutes after the settle time, when a settle cannot end the window, but not while the lock or its auto-lock switch is unavailable, nor when Home Assistant restarted or the automation was reloaded later than 7 minutes before that time (a persistent notification is always created) |
 | State output | state helper, on occupied / resting / vacant | none | the `input_select` from step 2 and hooks |
 
 Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md`,

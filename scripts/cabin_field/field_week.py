@@ -7,9 +7,10 @@ HISTORY.json is the recorder history written by `fetch.py history`, RECORDS.json
 `fetch.py records`. Prints:
 (a) firmware relocks (AUTOMATIC_LOCK_TIMEOUT) the rules do not explain: not at a window's end (23:59:00, or the night
     time given with --night) and not within 40 s after a successful unlock made while the passage sensor did not read
-    on (no window was live, so the countdown is allowed). Target 0. This is the measure of the complaint. It errs
-    high, never low: after a window that ended on a locked door (no relock record, so the sensor reads on until
-    the next poll), an unlock's allowed countdown counts here; inspect each hit;
+    on (no window was live, so the countdown is allowed). Target 0. This is the measure of the complaint. It can
+    count high: after a window that ended on a locked door (no relock record, so the sensor reads on until the
+    next poll), an unlock's allowed countdown counts here; inspect each hit. It can also count low: an unlock
+    while the sensor read a stale off, or unavailable, explains any relock within 40 s;
 (b) changes of the passage helper W made while the passage sensor read on. A PROXY only: W is written before every
     enabling call, but a rewrite with the value W already holds (every write within a day under amendment 2) leaves
     no state change in the recorder, so a rewrite of a live window can be invisible here;
