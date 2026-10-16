@@ -235,6 +235,10 @@ ends it, and that a dead HA or an unreachable lock leaves it until then; the REA
   happen; every arrival window went live.
 - **Per-tick `notify_actions` for an arrival failure while occupied** (amendment 1 behaviour, unchanged): a long stay
   with the gateway unplugged pushes every 5 min, as before.
+- **A `notify_actions` push for a window HA cannot end while the lock or its auto-lock switch is `unavailable`, or
+  after a restart or reload that finds *H* past the push tick** (whole-branch review I1): a persistent notification
+  still appears (settle pending, or the stuck-clear notification), and the Hytta instance sets no `notify_actions`.
+  D45 makes such a window last until *E*, so a push anchored on the automation's load time is the follow-up.
 - Guest-hours merge, a resting keep-alive, the upstream `RequestFailed` PR (D40): unchanged future work.
 
 ## 7. Tests (amends amendment 1 §7)
@@ -323,7 +327,7 @@ stated); lock-clock times from `ttlock.list_records` (≥ 190 s apart), HA times
 | B7 | A second credential unlock during the stay | no write (the trace shows the window rule false), the door stays open, no `Auto Lock` |
 | B8 | Gateway unplugged at the settle: occupied, door unlocked, no automation reload in the 10 min before *H*, unplug, stay quiet | at *H* the bolt call raises (or "settle pending"); the stuck-clear notification from the first tick at or after *H* + 5 min, with one push; replug → the next tick locks, clears and dismisses |
 | B9 | Restore the preflight values of M, P, night and night time (45, 20, off, 23:00) | the instance values confirmed in a trace; `passage_slack` absent |
-| B10 | Field week (passive, the 7 days after the deploy day), measured with the committed tools `scripts/cabin_field/fetch.py` and `scripts/cabin_field/field_week.py` | (a) `AUTOMATIC_LOCK_TIMEOUT` records that are neither at *E*:00 (23:59:00 or the night time) nor within 40 s after a successful unlock made while the sensor did not read `on`: **0** (was 14 in 10 days). This is the measure of the complaint. (b) changes of *W* made while the sensor read `on`: 0 (was 199). This is a proxy only: a rewrite with the value *W* already holds leaves no recorder trace, so the code-level guarantee is D46 and B2/B7 check writes in traces. (c) *W* changes per stay, with the same blind spot. (d) `notify_actions` pushes, with their causes |
+| B10 | Field week (passive, the 7 days after the day B9 completes, so the battery's temporary settings and gateway unplugs stay out of it), measured with the committed tools `scripts/cabin_field/fetch.py` and `scripts/cabin_field/field_week.py` | (a) `AUTOMATIC_LOCK_TIMEOUT` records that are neither at *E*:00 (23:59:00 or the night time) nor within 40 s after a successful unlock made while the sensor did not read `on`: **0** (was 14 in 10 days). This is the measure of the complaint. It errs high (a window that ended on a locked door leaves the sensor `on` until the next poll), so each hit is inspected, after V11 is checked. (b) changes of *W* made while the sensor read `on`: 0 (was 199). This is a proxy only: a rewrite with the value *W* already holds leaves no recorder trace, so the code-level guarantee is D46 and B2/B7 check writes in traces. (c) *W* changes per stay, with the same blind spot. (d) `notify_actions` pushes, with their causes |
 
 Report every number measured; anything not measured is reported as not verified.
 
@@ -337,7 +341,7 @@ Report every number measured; anything not measured is reported as not verified.
 | D44 | **The `passage_slack` input is removed;** the deploy removes it from the instance | Nothing reads it; a dead input misleads whoever configures the blueprint |
 | D45 | **Accepted cost:** whenever HA cannot end the window at the settle — HA dead, or the lock unreachable (gateway unplugged, cloud errors) with HA alive — the door stays free (an unlocked door unlocked) until *E* instead of *H* + slack; a window HA could not clear recurs weekly on its weekday over `[start, E]` until a clear or HA's boot clear. Amends amendment 1 §1 and §11 | The user's choice; the deadline is still enforced by the firmware without HA (midnight, or the night time, which a site can set earlier for a tighter bound). Frequency: outages coincided with 2 of the 4 failed extensions in 10 days, and the gateway is unplugged now and then; the relocks this removes happened 14 times in the same 10 days |
 | D46 | **The test fake counts enabling writes onto its own live window (before the outcome) and the suite fails on any; a webhook recomputes the fake's passage sensor** | That write is the act that relocked the door in the field; a suite-wide assertion catches every path, including ones no single test names. The rules now read the sensor, so the fake must refresh it where the integration does, or tests would run on a stale value the real system never has |
-| D47 | **Out of scope:** an R5 retry, the arrival in the minute before midnight, a start offset for the lock's clock lag, per-tick pushes for an arrival failure while occupied (§6) | Each has its own cause or no evidence of harm under this design; bundling them would hide which change fixed the complaint |
+| D47 | **Out of scope:** an R5 retry, the arrival in the minute before midnight, a start offset for the lock's clock lag, per-tick pushes for an arrival failure while occupied, a push for a window HA cannot end while the lock is unavailable or after a restart past the push tick (§6) | Each has its own cause or no evidence of harm under this design; bundling them would hide which change fixed the complaint |
 | D48 | **Acceptance B1–B10 replaces amendment 1's never-run B1–B8; B10, a passive field week, is the success measure, and its metric (a), the unexplained relocks, is the decisive one** | The complaint is a frequency ("often"); only field counts can show it is gone. The metrics exclude what the rules allow: a countdown after a successful unlock made while no window was live, and windows that end at *E*. The write counts are a proxy (same-value rewrites leave no recorder trace) |
 | D49 | **Notification lifetimes:** the arrival-failure notification only while occupied (`now < H`); the stuck-clear projection also when only the boot mark is pending, from the first tick whose minute is at or after *H* + 5 min; its `notify_actions` run once, at the tick whose minute lies in `[H + 5 min, H + 10 min)`. Amends D37 and amendment 1's I3 | With *E* at the end of the day a failure can now last hours: the stuck-clear projection would push every 5 min until 23:59 (~100 pushes where amendment 1 made ~2), and the arrival-failure projection would keep saying "retrying" after the settle, when nothing retries. A stuck boot clear now leaves a window up to a day long, so it must be reported (review finding 3). The tick's minute (not the run's clock) decides, because *H* is not on a minute (an explicit lock sets it to the event time) and a run may start late: on the run's clock one push could become zero or two (re-review 2) |
 
@@ -348,6 +352,7 @@ Report every number measured; anything not measured is reported as not verified.
 | V5 | Does a re-write of a live window while the door is open leave it open? | **Answered: not always** (9 of 170, §2). This design no longer writes onto a live window |
 | V9 | Does a window written onto a locked door at 00:00 leave it locked? | **Answered: yes** on four nights (§2); B10 keeps counting |
 | V10 | Does the relock record keep arriving within seconds of 23:59 (so the renewal happens at 00:00)? | Four of four nights in the field (§2), all with the door unlocked at 23:59; with the door already locked there is no record and the renewal waits for the poll. B10 records the renewal times |
+| V11 | Does the lock's clock follow the change from summer time on 2026-10-25, the first clock change with day windows live? | Open. Before reading B10 (a), check that `server_date − lock_date` on records after 10-25 is seconds, not an hour: a lock an hour off ends every window an hour off, which (a) shows as unexplained relocks at :59:00 |
 | V6, V7, V8 | as amendment 1 | unchanged; B1/B3 observe V6 and V7 again |
 
 ## 11. Limitations (amends amendment 1 §11)
@@ -359,6 +364,8 @@ Report every number measured; anything not measured is reported as not verified.
   arrival in the minute before midnight gets none. After a restart that lost *W*, there is no renewal (one credential
   after midnight).
 - The stuck-clear push is skipped when the automation was reloaded in the 7 min before its tick (D49).
+- With `notify_actions` set, a window HA cannot end gets no push while the lock or its auto-lock switch is
+  `unavailable`, nor after a restart or reload past the push tick (§6); a persistent notification still appears.
 - "The tick's minute" is the run's start time floored to the minute. A tick run that waits 60 s or more in the queue
   (behind a run whose calls time out) can be judged on the next minute, so the one push can become none or two.
   `trigger.now` would be exact, but no test in this harness can tell it apart from the start time: accepted.
@@ -403,3 +410,15 @@ The plan review (2026-10-16) applied the plan's literal text stage by stage. The
 | B10 relied on session-scoped analysis scripts | committed, tested tools (`scripts/cabin_field/`, §8) |
 | The start time stands in for the tick's time | limit documented (§11) |
 | B10's write count cannot see same-value rewrites; failed codes and an `unavailable` sensor were misclassified | B10 (b)/(c) are labelled a proxy, (a) is the measure; unlocks count only when successful and made while the sensor did not read `on` (§8) |
+
+## 13. Whole-branch review, 2026-10-16 (one independent review after Tasks 1–5)
+
+| Finding | Resolution |
+|---|---|
+| I1: no `notify_actions` push for a window HA cannot end while the lock is unavailable, or after a restart or reload past the push tick, though D45 makes it last until *E* | Not on this branch: §6, D47, §11; the README states when the push happens. Hytta sets no `notify_actions` |
+| M1: the arrival-failure notification kept saying "retrying every 5 minutes" after the settle | Reworded: it retries every 5 minutes only while occupied |
+| M3: the battery's temporary settings could fall into the field week | B10 starts the day after B9 (§8) |
+| M4: 2026-10-25 is the first clock change with day windows live | V11 (§10) |
+| M5: no mutation for the repair's bound before *W* | Added (54 mutations) |
+| M6: B10 (a) can over-count | Each hit is inspected (§8, `field_week.py`) |
+| Field tools: `records()` kept user names and ids; `no_attributes` and the 40 s boundary were unpinned | `records()` keeps only what is read; three tests |
