@@ -1,8 +1,9 @@
 # Cabin auto-lock policy — room- and presence-aware occupancy (W-5)
 
-**Status:** revision 2, 2026-11-17, after the independent spec review
+**Status:** revision 3, 2026-11-17, after the independent spec review
 (`docs/superpowers/reviews/2026-11-17-room-occupancy-spec-review.md`, branch `review/w5-spec`, d9f4278, verdict
-*revise*). Every finding is answered in §14, which maps finding → change for the scoped re-review. Joachim's answers
+*revise*) and its scoped re-review of revision 2 (64c9b9b, *approve with changes*, N1–N7). Every finding is
+answered in §14, which maps finding → change. Joachim's answers
 are folded in:
 - W-5 Q1: the stuck-sensor fix stays in this spec.
 - Q2: M = 120 min, adjustable.
@@ -133,7 +134,7 @@ The door was free for 12.5 h after *H*, 11.5 h of it with nobody tracked on the 
 
 | Time | Event | *H* / activity |
 |---|---|---|
-| 09:01:10 | arrival from Stabburet (absent 55 min ≥ D) | `max(H, +P)` |
+| 09:01:10 | `Stabburet → home`: an on-site move (Stabburet's `in_zones` included `zone.home`), not an arrival | no push (D77) |
 | 09:05:00 | kitchen off-edge (no bedroom on-edge within 45 s) | 11:05:00 |
 | 09:08:31 | kitchen on-edge | 11:08:31 |
 | 09:17:31 | unlock (poll) | unchanged (U < remaining) |
@@ -143,8 +144,13 @@ The door was free for 12.5 h after *H*, 11.5 h of it with nobody tracked on the 
 | 10:20:05 | kitchen off-edge (bedroom on, but its on-edge is 42 min old) | 12:20:05 |
 | 10:38:01 / 10:38:20 / 10:39:33 | kitchen on, living off, kitchen off | 12:39:33 |
 | 11:33:59 → | kitchen activity | pushed on; **no lock while he is up** (the deployed design locked at 11:24:34) |
+| 11:55:02 → 12:03:15 | `home → Stabburet → home`; at 11:55:02 `in_zones` included `zone.home` (accuracy 34 m) | an on-site move: present throughout, no R6, no push |
 
 Under the first draft this sequence locked at 10:22:57 (R = 45), or at 09:52:57 with R = 15 (review C1).
+
+The 11:55–12:03 absence is the one he would notice if it had been off-site. Then the departure would be confirmed at
+12:00:02 with no motion since 11:55:02 (the bedroom's `on` dates from 09:37:57, which is no evidence), so **R6 would
+lock**, and the return at 12:03 would cost a code. That is R-c as asked.
 
 **11-17 night (recorder only).**
 - 00:50:32: the living room's idle after a 14 h stuck span pushes *H* to 02:50:32. S9 says that idle is motion;
@@ -211,13 +217,18 @@ He talks about outcomes, not mechanisms, so the approach is the designer's call 
   attribute. `unavailable`/`unknown` are not present (D16). **Someone present** = at least one presence entity is
   tracked present, or the presence list is empty (no trackers configured: the blueprint cannot tell, so it uses M as
   before).
-- **The awake window *A*** = M while someone is present, V otherwise (D91).
+- **The awake window *A*** = V once the departure is confirmed (below), M otherwise (D91). A GPS flip shorter than D
+  never shortens it.
 - **b** = 45 s, the separation between bedroom and living evidence (D73, D78).
-- **t_B** = the latest `last_changed` of any bedroom sensor (either edge).
-- **Load time** = the automation entity's `last_changed` (the existing `automation_age` basis).
+- **t_B** = the latest bedroom on-edge, estimated per bedroom sensor: its `last_changed` when it reads `on`, and
+  `last_changed − 60 s` when it reads `off` (the Heiman holds `on` at least 60 s after its last detection, S2).
+  The bedroom's own idle therefore does not move t_B (review N1).
+- **Load time** = the automation entity's `last_changed` (the existing `automation_age` basis; it moves on every
+  `automation.reload`).
 - **Living activity (D78).** A living sensor is **active** when it reads `on` and its `last_reported` is:
-  - later than load time + 120 s (a restart restores `on` with `last_reported` = boot; that is not motion);
-  - later than t_B + b (it saw motion after the last bedroom change);
+  - later than its own `last_changed`, i.e. a genuine re-report. A restored or freshly written state has
+    `last_reported == last_changed`, and a fresh on-edge has already pushed *H* itself;
+  - later than t_B + b (it saw motion after the last bedroom on-edge);
   - less than *A* ago.
 
   `activity_on` = some living sensor is active.
@@ -271,9 +282,11 @@ of the living sensor he just left (D73's 45 s veto).
   vacant. R (15 min) would flip the label to `vacant` 15 min after the last bedroom motion while someone untracked
   sleeps. The label drives the `on_<state>` hooks (heating, lights; D20). Resting is the cautious label, and the
   door is the same either way on Hytta.
-- **Label (D87):** `occupied` while now < *H* **or** a living sensor is active; otherwise the class. Without the
-  second clause the lazy activity would show `resting` while he is up (and 11-16 showed `vacant` for a blocked
-  settle).
+- **Label (D87):** `vacant` while the departure is confirmed and clear (no motion and no unlock since, §5.4);
+  otherwise `occupied` while now < *H* **or** a living sensor is active; otherwise the class. Without the activity
+  clause the lazy activity would show `resting` while he is up. Without the departure clause, a report from before
+  *t_d* or a recent bedroom change would show `occupied` or `resting` after he left, and the hooks would heat an empty
+  cabin (review N2).
 - The resting policy is unchanged: `resting_lock_bolt` (Hytta: true, Q3). Vacant locks, re-arms and clears.
 
 ### 5.4 R6: the departure rule (new; R-c)
@@ -302,18 +315,19 @@ the cap is a no-op once *H* ≤ now + V. A later failure of a condition never un
 | K8 | GPS flip: `not_home` for 0–2.5 min while he sits inside | the `for` timer restarts on the return; present again, so R6 does nothing. A flip longer than D with no motion inside **locks** (locked early: the safe direction). **With D = 0 (Q4 option 3)** every flip locks: about once a day (§2.1) | D80 |
 | K9 | He walks out through the kitchen; HA sees the departure 5–10 min later | the kitchen's tail ends long before *t_d* (§2.1); R6 locks at *t_d* + D | D81 |
 | K10 | Departure while a living sensor is stuck `on` (11-16) | its `last_changed` and `last_reported` are before *t_d* + c: no evidence; R6 locks at *t_d* + D (11-16: about 10:54 instead of 23:59). A re-report from it after *t_d* + c (someone moving under a lost idle) cancels | D81 |
-| K11 | Lukas (or a guest without a tracked phone) stays inside and moves | motion since the departure: no lock; the **cap** sets *H* ≤ now + V, and his later motion pushes by V (nobody tracked present). When he leaves, untracked, the door settles V after his last motion, exactly as today | D79, D91 |
+| K11 | Lukas (or a guest without a tracked phone) stays inside and moves | motion since the departure: no lock. At confirmation the **cap** sets *H* ≤ now + V, and from then on his motion pushes by V. When he leaves, untracked, the door settles V after his last motion, exactly as today | D79, D91 |
 | K12 | Lukas stays inside, still or asleep | R6 locks D after Joachim left. He can always open from inside; coming back costs a code. With `resting_lock_bolt: true` the settle would lock a sleeping Lukas anyway | D79 |
 | K13 | Someone unlocks after the departure (a guest, Lukas, W-3's revival arrival by webhook) | unlock since the departure: no lock; the cap applies; R1 runs as today | D82 |
 | K14 | Joachim's tracker goes `unavailable` while he is inside, alone | nobody present; R6 locks after D unless motion. Locked early (safe direction). Not seen in the 6.5 days of data | D83 |
 | K15 | HA restarts while nobody is present | the `for` timer is lost; *t_d* is clamped to load + 120 s, so restored states count for nothing; the first tick at or after load + 120 s + D locks unless motion or an unlock after that | D83 |
-| K16 | Departure while the lock is `unavailable` (door unlocked with a live window, the 11-16 shape) | the existing "settle pending" path. When the lock revives `unlocked`, the revival is a co-revival and **no** unlock since the departure, so R6 still locks: by the `lock_available` run or the next tick | D82 |
+| K16 | Departure while the lock is `unavailable` (door unlocked with a live window, the 11-16 shape) | the existing "settle pending" path. When the lock revives `unlocked` together with its auto-lock switch, the revival is a co-revival and **no** unlock since the departure, so R6 still locks: by the `lock_available` run or the next tick. If the lock revives alone (the switch already available, or still `unavailable` when R6 evaluates), the revival counts as an unlock, R6 is cancelled, and the cap bounds the door to V (review N7) | D82, D91 |
 | K17 | Explicit lock, night (R4), arrival (R1), R5, the 23:59 window end | unchanged; R6 only strengthens | D84 |
-| K18 | A living sensor loses its idle while someone is home | it blocks the settle for at most M after its last report (the same as a received idle); a sensor that keeps re-reporting blocks while it reports | D78 |
+| K18 | A living sensor loses its idle while someone is home | it blocks the settle for at most *A* after its last report (the same as a received idle); a sensor that keeps re-reporting blocks while it reports | D78 |
 | K19 | The bedroom sensor stuck `on` (11-17 from 09:37:57; S5: not him) | it shortens *H* once (its on-edge); living reports after it + b make him awake again (§2.4); it keeps the class resting | D74, D78 |
 | K20 | A lost first motion after a pause (S6) | a lost living on-edge: the next re-report counts (D78) and later edges push. A lost bedroom onset (one report per episode, S2): no shortening until the next bedroom episode, bounded by *A* after the last living motion | D74 |
 | K21 | A false bedroom onset (spill or overlap, S7) while he then sits still in the living room | a 15-min fuse (R); his living reports after the onset + b defuse it, but a still person reports nothing, so the door locks: early, the safe direction, but his complaint. **Gated before deploy** by V22's walk test (D93) | D74, D93 |
 | K22 | A motion sensor's availability round-trip (a zwave-js reconnect, audit C3) during the D window | it comes back `on` or `off` with a fresh `last_changed`, which counts as motion since the departure: no lock, the cap applies. Counted in B26 (b) | D81 |
+| K24 | An `automation.reload` (HA reloads every automation when any automation is saved in the UI) while he sits still under a stuck living sensor | its reports from before the reload still count (D78 reads no load time); the door stays free. R6's *t_d* clamp moves to the reload + 120 s, which defers a pending departure lock by at most 2 min | D78, D83 |
 | K23 | `resting_lock_bolt: false` (other cabins) with a stuck bedroom sensor, a phone left at the cabin, or a dead phone reading `home` | the class stays resting and the door stays free; R6 does not help because the person counts as present. Documented in the README and the input description; Hytta locks while resting (Q3) | §6 |
 
 ## 6. Interface (amends amendment 2 §5)
@@ -381,7 +395,9 @@ says otherwise. Every time is local, Wednesday. 5-minute ticks fall on :00, :05,
 | T87b | bedtime with a stuck living sensor: living `on` with its last report 21:59:50; bedroom on-edge 22:00:00 → the settle locks at 22:15:00 (a report before t_B + b is not activity) |
 | T88 | continuous activity longer than M: kitchen on 08:00:00, `report` every 20 s until 11:00:00, then off 11:00:32 → no settle before 13:00:32; settle then (review I1: no M cap) |
 | T88b | living stuck `on` since 06:00 (its on-edge pushed *H* to 08:00), `report(living)` at 09:01:00, nothing after; an unlock at 09:15 (*H* = 10:00) → no settle at 10:00, 10:05 … 11:00; settle at the 11:05 tick (*A* from the last report, not from the on-edge, not 90 s) |
-| T88c | restart: the automation loads at 10:00:00; the living sensor is restored `on` (its `last_reported` = boot), *H* in the past, no reports → the first tick after the grace (10:05) settles |
+| T87c | getting up under a stuck living sensor (review N1): living `on` since 05:00 with no reports; bedroom on-edge 07:00:00 (*H* → 07:15:00); `report(living)` at 07:00:20, 07:00:40, 07:01:00, 07:01:20, 07:01:30; bedroom off 07:01:06; nothing after → no lock call at 07:15 (t_B = 07:00:06, so the reports from 07:01:00 count); active until 09:01:30, so the settle comes at the 09:05 tick |
+| T88c | restart: HA restarts at 10:00:00; the living sensor is restored `on` (`last_reported == last_changed`), *H* in the past, no reports → the first tick after the grace (10:05) settles |
+| T88e | reload (review N6): living stuck `on`, `report(living)` at 09:58:00 after the last bedroom on-edge; *H* in the past; `automation.reload` at 10:00:00 → no settle at 10:05 … 11:55 (the report counts until 11:58:00); settle at the 12:00 tick |
 | T88d | label: *H* past, a living sensor active (a report 2 min ago, after t_B + b) → label `occupied`; after *A* without reports → the class |
 | T89 | unlock 14:00, nothing moves → settle at 14:45 (U, not M) |
 | T90 | presence pushes: `home → Stabburet` (in_zones has zone.home) → *H* unchanged; `home → not_home` → unchanged; `not_home → home` after 30 min away → `max(H, now + P)`; `not_home → home` after 2 min away (a flip) → unchanged |
@@ -391,7 +407,7 @@ says otherwise. Every time is local, Wednesday. 5-minute ticks fall on :00, :05,
 | T93b | as T91, kitchen on at 14:01:30 (inside c), no report after it (lost idle), still `on` at 14:06 → no lock call |
 | T93c | living stuck `on` since 09:00 (no reports), departure 14:01:00, `report(living)` at 14:04:00 → no lock call |
 | T94 | tail: kitchen on 14:00:50, off 14:01:22; departure 14:01:00 → R6 locks at 14:06:00 |
-| T95 | 11-16: living `on` since 09:00, kitchen `on` since 09:34, last reports 10:40; departure 10:48:54 → R6 locks at 10:53:54 |
+| T95 | 11-16: living `on` since 09:00, kitchen `on` since 09:34, last reports 10:40 (after the last bedroom on-edge); a bedroom change at 09:00; departure 10:48:54 → R6 locks at 10:53:54, and the label reads `vacant` from 10:53:54 through 12:00 (review N2: not `occupied` from the 10:40 reports, not `resting` from the bedroom change) |
 | T96 | webhook-only unlock: door already `unlocked`; departure 14:01; `unlocked_by("unlock by passcode")` at 14:03 (the lock entity does not change) → no lock call; the cap applies |
 | T96b | poll-only unlock: door `locked` with a live window; departure 14:01; the lock entity `locked → unlocked` at 14:03 with no trigger-sensor change → no lock call |
 | T97 | Lukas `home`, Joachim leaves → no R6 |
@@ -409,7 +425,8 @@ says otherwise. Every time is local, Wednesday. 5-minute ticks fall on :00, :05,
 | T109 | R6 then an arrival: Joachim back at 15:00 with an unlock → R1 opens the window as today |
 | T110 | night 23:00, departure 22:58:00 → R4 at 23:00 and R6 at 23:03 are both idempotent; one bolt, one clear |
 | T111 | untracked occupant: Joachim's kitchen on-edge 14:00:30 (*H* 16:00:30); he leaves 14:01:00; Lukas (untracked) kitchen on 14:03:00, off 14:03:32 (pushes by V: *H* stays 16:00:30); at 14:06:00 R6 is cancelled (motion) and the cap sets *H* = 14:51:00; Lukas's kitchen on 14:20:00, off 14:20:32 → *H* = 15:05:32; settle (vacant) at 15:05:32 |
-| T112 | nobody present: a living sensor stuck `on` with its last report 14:10:00 → active until 14:55:00 (V), not 16:10:00 |
+| T112 | departure confirmed (Joachim left 13:00, Lukas untracked moved at 13:02 so R6 is cancelled): a living sensor stuck `on` with its last report 14:10:00 → active until 14:55:00 (V), not 16:10:00 |
+| T114 | a flip with motion inside (review N3): Joachim `home → not_home` 14:04:00, kitchen on 14:04:30, off 14:05:02, `not_home → home` 14:06:00 → *H* = 16:05:02 (M; the departure was never confirmed), not 14:50:02 |
 | T113 | D = 0: Joachim leaves 14:01:00 → R6 locks at 14:01:00 (the state trigger itself); a flip of 1 min also locks |
 
 Mutations (each must turn at least one test red):
@@ -429,7 +446,11 @@ Mutations (each must turn at least one test red):
 | activity ignores t_B + b | T87b |
 | activity measured from `last_changed` instead of `last_reported` | T88b |
 | an M cap on activity (on for M stops blocking) | T88 |
-| drop the restart clamp on activity | T88c |
+| activity drops the `last_reported > last_changed` test (a restored `on` counts) | T88c |
+| activity clamps reports to the automation's load time + 120 s (revision 2's rule) | T88e |
+| t_B uses the bedroom's off-edge (its `last_changed` in either state) | T87c |
+| the label ignores a confirmed, clear departure | T95 |
+| *A* = V as soon as nobody is present (before confirmation) | T114 |
 | the label ignores activity | T88d |
 | the unlock pushes by M | T89 |
 | on-site zone moves push P again | T90 |
@@ -490,7 +511,7 @@ Acceptance (temporary values are restored in B25):
 | B23 | **Departure cancelled.** A second person without a tracked phone stays and moves in the kitchen after Joachim leaves | no R6 lock; *H* ≤ cap; the settle V after their last motion |
 | B24 | **Stuck sensor.** Not provoked (a lost idle cannot be made on purpose); inspected in B26 (d) | — |
 | B25 | Restore the values (M 120, V 45, U 45, R 15, D 5) | confirmed in a trace |
-| B26 | **Field fortnight** (passive, from the day after B25), measured from the recorder with `scripts/cabin_field/` (extended in the plan to read `last_reported` where the recorder keeps it, else W-6's journal) | (a) settles while a person was present and a living transition or report happened less than M before (after the last bedroom change + b): **0**. (b) R6 locks and R6 cancellations, each with its cause (motion, unlock, a sensor's availability round-trip, K22); a lock followed by motion with no unlock in between is a candidate false departure lock. (c) time the door was `unlocked` or the window live while nobody was present: at most D + 5 min per departure, or V after the last motion when R6 was cancelled (11-16: 11.5 h). (d) settles a stale living sensor let through, with its last report. (e) bedroom shortenings, and how many were followed by living motion within R (spill candidates, K21) |
+| B26 | **Field fortnight** (passive, from the day after B25), measured from the recorder with `scripts/cabin_field/` (extended in the plan to read `last_reported` where the recorder keeps it, else W-6's journal) | (a) settles while a person was present and a living transition or report happened less than M before (after the last bedroom change + b): **0**. (b) R6 locks and R6 cancellations, each with its cause (motion, unlock, a sensor's availability round-trip, K22); a lock followed by motion with no unlock in between is a candidate false departure lock. (c) time the door was `unlocked` or the window live while nobody was present: at most D + 5 min per departure, or V after the last motion when R6 was cancelled (11-16: 11.5 h). (d) settles a stale living sensor let through, with its last report. (e) bedroom shortenings, and how many were followed by living motion within R with no bedroom episode in between (spill candidates, K21). **More than 2 spill candidates in any week reopens the guard question (D74, D93) with Joachim.** B19 cannot reproduce S5-type onsets (incomplete broadcasts, non-human triggers), so this is the measure for them |
 
 Report every number measured; anything not measured is reported as not verified.
 
@@ -532,7 +553,7 @@ as its own amendment after amendment 3, and the plan rebases on whichever lands 
 | D75 | **"As long as I'm in the bedroom" = until the next living motion: an on-edge, an off-edge (D73), or a report later than t_B + b (D78). No door or occupancy sensor. The bolt while resting stays `resting_lock_bolt` (Hytta true; Q3: "bolt locked")** | Without a door sensor the only sign of leaving the bedroom is motion elsewhere. Re-reports count because a stuck living sensor produces no edges (review C1). Resting = bolt locked keeps the night safe |
 | D76 | **An unlock pushes *H* by the new U (default and Hytta 45), not by M** | An unlock is not evidence that anyone stays (a drop-off, an app unlock for someone who never comes in). The living sensor fired at 3 of 4 known entries but HA lost 2 of those 3 (S8); someone who comes in and moves is seen within minutes (S1, D78) |
 | D77 | **Only arrivals push *H* by P, and only after an absence of at least D. Departures, moves between on-site zones and GPS flips no longer push.** Amends D27's push rule (its presence definition stands) | Departures are R6's job. On-site hops: GPS jitter moves him between zones while in bed (11-17 04:32 → 05:56), and each hop pushed P, which would defeat D74. A flip's return (7 in 6.5 days, review m4) would delay a pending resting settle by up to P. D27's reason, walking between the cabins keeping the door free, is met by M after the last living motion. **This changes a choice he made in September**; it is listed for him in §13 |
-| D78 | **Living activity is read lazily: a living sensor blocks the settle, ends resting and keeps the label `occupied` while it reads `on` with `last_reported` later than load + 120 s, later than t_B + b, and less than *A* ago.** Replaces the first draft's s = 90 s staleness and its M cap (Q1, card decision 1: folded in) | A re-report fires no trigger (verified, review), so a stuck sensor's motion never moved *H* and could not defuse the bedroom fuse. The 11-17 morning locked at 09:52:57 under the draft (review C1). Reading `last_reported` at the settle counts each report as a push of *A*, which is exactly what a received idle would have given. Continuous activity keeps reporting, so it is never cut short (review I1). t_B + b makes "the last room" fall out of the timestamps. The load clamp keeps a restored `on` (`last_reported` = boot) from blocking for *A* after a restart. 11-16: the stuck sensors' last reports were before 10:48, so nothing blocks past their last report + V once he left, and R6 locks at 10:54 anyway. A Shelly wake-up does not touch the motion entity's `last_reported`; it carries only illuminance (V28) |
+| D78 | **Living activity is read lazily: a living sensor blocks the settle, ends resting and keeps the label `occupied` while it reads `on` with `last_reported` later than its own `last_changed` (a genuine re-report), later than t_B + b (t_B from bedroom on-edges), and less than *A* ago.** Replaces the first draft's s = 90 s staleness and its M cap (Q1, card decision 1: folded in) | A re-report fires no trigger (verified, review), so a stuck sensor's motion never moved *H* and could not defuse the bedroom fuse. The 11-17 morning locked at 09:52:57 under the draft (review C1). Reading `last_reported` at the settle counts each report as a push of *A*, which is exactly what a received idle would have given. Continuous activity keeps reporting, so it is never cut short (review I1). t_B + b makes "the last room" fall out of the timestamps. t_B comes from on-edges (an `off` bedroom sensor counts as `last_changed − 60 s`, the Heiman's minimum hold). Otherwise the bedroom's own idle, about 66 s after he got up, would discard his first 1–1.5 min of living reports and lock him at bedroom + R while he sits with his coffee (review N1, T87c). `last_reported > last_changed` keeps a restored `on` (both stamped at boot) from counting, without the revision-2 load clamp. That clamp also fired on every `automation.reload` and dropped real reports (review N6, T88e). A same-state write without motion after a start would count; the Shellys sleep and their wake-ups carry only illuminance (V28), so none is expected; B26 (d) watches. 11-16: the stuck sensors' last reports were before 10:48, so nothing blocks past their last report + V once he left, and R6 locks at 10:54 anyway. A Shelly wake-up does not touch the motion entity's `last_reported`; it carries only illuminance (V28) |
 | D79 | **R6, the departure rule: once the departure is confirmed, lock (vacant) if `departure_lock` is on and nothing moved or unlocked since, else cap *H* (D91).** D pending Q4 (working value 5 min) | R-c. The cancel by motion or unlock keeps Lukas or a guest without a tracked phone from being locked out while active (Lukas's tracker never read present in 6.5 days, §2.1). Someone inside who is still or asleep is locked early (safe direction); they can open from inside |
 | D80 | **D: 0–60 min, default 5; 0 = at once (Q4 option 3, `for` 0). The `for` timer restarts on every presence state change** | 7 false absences in 6.5 days, all ≤ 2.5 min (§2.1); 5 min is twice the longest. Real departures were recorded 5–10 min after the last motion inside, so the lock comes 10–15 min after he walks out (option 2: 20–25 min). With 0, every flip locks: about once a day (K8) |
 | D81 | **"Motion since the departure" (§5.1), c = 120 s fixed; unavailable sensors give no evidence; a sensor's availability round-trip counts as motion (K22)** | With the idle at most c after the last detection (Shelly 32 s, Heiman ≥ 60 s), an off-edge later than *t_d* + c can only follow motion after *t_d*. An on-edge after *t_d* is always motion, and so is a Shelly report after *t_d* + c (S1, S4). A sensor stuck `on` since before *t_d* is no evidence (11-16). False evidence keeps the door free (unsafe), so the margin c stays even where a device would allow less. A round-trip (reconnect) cannot be told from motion by state; it cancels R6, and then the cap (D91) bounds the door to V. B26 (b) counts it |
@@ -541,13 +562,13 @@ as its own amendment after amendment 3, and the plan rebases on whichever lands 
 | D84 | **R6 runs on its own `departure` trigger (`to: null`, `for: D`), the 5-minute tick and `lock_available`; needs the automation loaded ≥ 120 s; applies the vacant policy through the existing apply step and sets *H* := now** | The `for` trigger gives "D after", not "up to D + 5 min after". `to: null` makes attribute-only GPS updates neither fire nor restart anything. Without it, each attribute update would start an **extra** wait and an extra queued run, while the first timer still fires at *t_d* + D (corrected after review m1; T108 counts runs). The tick covers restarts (K15), and `lock_available` covers an unreachable lock (K16). Reusing the apply step keeps D10/D26. *H* := now, as D25, settles the label at once |
 | D85 | **No presence entities: no R6, no cap, and *A* = M** | A blueprint without trackers has no notion of leaving; it behaves as before apart from the rooms |
 | D86 | **The bedroom's "recent" window for the class stays M (my call; listed for his review)** | With R = 15, the label would flip to `vacant` 15 min after the last bedroom motion while someone untracked sleeps, and the `on_vacant` hooks (heating, lights; D20) would treat the cabin as empty. Resting is the cautious label; the door is the same on Hytta |
-| D87 | **The label is `occupied` while now < *H* or a living sensor is active (D78); otherwise the class.** Amends D20's projection | The lazy activity is a push in all but name; without this the label would read `resting` while he is up, and 11-16 showed `vacant` during a blocked settle |
+| D87 | **The label is `vacant` while the departure is confirmed and clear; otherwise `occupied` while now < *H* or a living sensor is active (D78); otherwise the class.** Amends D20's projection | The lazy activity is a push in all but name; without it the label would read `resting` while he is up. After a departure lock, a report from before *t_d* (less than V old) or a bedroom change less than M old would otherwise show `occupied` or `resting`, and the hooks would act on an empty cabin (review N2, T95). The departure clause does not depend on `departure_lock`: the label is a projection of what the trackers and sensors show |
 | D88 | **Harness: persons with `in_zones`; `report()`; new default inputs with `departure_lock: false`; the HA pin bumped to the cabin's 2026.11.1** | Existing tests keep their meaning, and new tests opt in. R6 and D78 read `in_zones`, `last_changed` and `last_reported`. D14 requires the cabin's version, and the semantics relied on were verified in 2026.11.1's source (review m5) |
 | D89 | **Acceptance B19–B26; B26's (a) and (c) are the success measures** | The complaint is a door that locks while he is up (a) and, newly found, a door free while nobody is there (c); only field counts show both are fixed |
 | D90 | **Out of scope: the wake-up window, stuck-sensor notifications, Lukas's tracker, F5, F1c, the radio** (§10) | Each has its own cause or needs his decision |
-| D91 | **While no tracked person is present, nothing keeps the door free longer than V (new input, default and Hytta 45 = today): living pushes and the activity window use *A* = V, and a confirmed departure that R6 does not lock caps `H := min(H, now + V)`** | §3's anti-goal (review I3): R6 sees only tracked phones, and Lukas's tracker never read present. Without this, someone untracked who stays after Joachim leaves and then leaves too would keep the door free until Joachim's last motion + 120. The cap fires only once the departure is confirmed (D after it), so a GPS flip never throws away his awake deadline. His Q2 answer sets the awake time while he is up, not for people the blueprint cannot see |
+| D91 | **Once a departure is confirmed (nobody tracked present for D), nothing keeps the door free longer than V (new input, default and Hytta 45 = today): living pushes and the activity window use *A* = V, and a confirmed departure that R6 does not lock caps `H := min(H, now + V)`** | §3's anti-goal (review I3): R6 sees only tracked phones, and Lukas's tracker never read present. Without this, someone untracked who stays after Joachim leaves and then leaves too would keep the door free until Joachim's last motion + 120. Both the cap and *A* = V wait for confirmation, so a GPS flip shorter than D never shortens his awake deadline. In 5 of 7 flips there was motion inside during or just after the absence (review N3, T114). Before confirmation, R6's lock or the cap at confirmation bounds *H* anyway. His Q2 answer sets the awake time while he is up, not for people the blueprint cannot see |
 | D92 | **Declared amendments of earlier decisions:** **D4** (settles M after the last living motion and P after a presence change; presence and the bedroom select the policy) is amended by D72–D74, D77, D79 and D91: the bedroom now moves the settle, presence changes do not push (arrivals aside), and presence also locks (R6) and selects the delay. **D7** (*H* as a monotonic max) is amended by D74 (min), R6 (*H* := now) and D91 (cap), beyond D25's explicit lock. **D21** (resting sensors never push the timer, and count as presence for M) is amended by D74 (the bedroom pulls *H*), D78 (bedroom changes gate living activity) and D86 (the class window stays M). **D27**'s push rule by D77. **D20**'s label by D87 | Review I5. Each earlier decision's reason is superseded by the requirement named in the amending decision (R-a, R-b, R-c, Q1) |
-| D93 | **V22 is a gate before deploy (B19): the bedroom sensor must not fire on a walk past its door or on sitting in the living room; if it does, its aim or placement is fixed first** | With R = 15, a false bedroom onset is a 15-min fuse while he sits still (K21, review I6). The cause is the sensor's view, which a walk test shows and placement fixes; a logic guard would defer genuine bedtimes (D74) |
+| D93 | **V22 is a gate before deploy (B19): the bedroom sensor must not fire on a walk past its door or on sitting in the living room; if it does, its aim or placement is fixed first** | With R = 15, a false bedroom onset is a 15-min fuse while he sits still (K21, review I6). The cause is the sensor's view, which a walk test shows and placement fixes; a logic guard would defer genuine bedtimes (D74). The walk test cannot reproduce S5-type onsets (incomplete broadcasts, non-human triggers), so B26 (e) measures them in the field, and more than 2 spill candidates in a week reopens the guard question (review N5) |
 
 ## 12. To verify
 
@@ -603,3 +624,15 @@ as its own amendment after amendment 3, and the plan rebases on whichever lands 
 | **m9** test rows omit M and R | accepted | §7 states the per-row values; T81–T85 re-pinned to R = 15 |
 | **m10** `resting_lock_bolt: false` on other cabins | accepted | §6 input description and README; K23 |
 | Settled answers Q1–Q3, D86 call | — | D72, D74, D75, D78, D86; §6 Hytta values; §13 |
+
+**Scoped re-review of revision 2, 2026-11-17 (slot 2, 64c9b9b, verdict approve with changes): N-finding → change.**
+
+| Finding | Verdict | Change |
+|---|---|---|
+| **N1** t_B counts the bedroom's own idle, so it discards his first 1–1.5 min of living reports after he gets up | accepted | §5.1 t_B from on-edges (an `off` bedroom sensor counts as `last_changed − 60 s`); D78's reason; T87c; mutation "t_B uses the off-edge" |
+| **N2** the label reads `occupied` or `resting` after a departure lock | accepted | D87 and §5.3: `vacant` while the departure is confirmed and clear, independent of `departure_lock`; T95 asserts the label; mutation "the label ignores a confirmed, clear departure" |
+| **N3** *A* = V applies from the first moment nobody is present, so a flip with motion shortens his awake deadline | accepted | §5.1 *A* and D91: V only once the departure is confirmed; T114; mutation "*A* = V before confirmation"; T111's outcome unchanged (its 14:03 push now uses M, the 14:06 cap still sets 14:51) |
+| **N4** §2.4: the Stabburet return is no arrival; the 11:55–12:03 absence is missing | accepted, checked | §2.4: 09:01:10 is an on-site move (no push). 11:55–12:03 was **on-site**: `in_zones` at 11:55:02 included `zone.home` (accuracy 34 m), so no R6. What R6 would have done off-site (lock about 12:00, a code at 12:03) is stated |
+| **N5** B19 cannot reproduce S5-type onsets | accepted | B26 (e) threshold: more than 2 spill candidates in a week reopens the guard question with Joachim; D93 |
+| **N6** the load clamp fires on every `automation.reload`; a late zwave_js load makes a restored `on` count | accepted | D78 and §5.1: `last_reported > last_changed` replaces the load clamp; K24; T88c re-pinned, T88e added; mutations "drop `last_reported > last_changed`" and "load-time clamp" (revision 2's rule) |
+| **N7** the co-revival test needs the switch to revive in the same update | accepted | K16: a lock that revives alone counts as an unlock; R6 is cancelled and the cap bounds the door to V |
