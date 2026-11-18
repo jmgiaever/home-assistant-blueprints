@@ -520,16 +520,20 @@ MUTATIONS: list[tuple[str, str, str] | tuple[str, str, str, tuple[str, ...]]] = 
 
 
 SUMMARY = re.compile(r"^(FAILED|ERROR) (\S+)", re.M)
+SUMMARY_START = re.compile(r"^=+ short test summary info =+$", re.M)
 # the `policy` fixture's teardown asserts (tests/conftest.py): they check what the automation did, so they are kills
 GUARD_MESSAGES = ("the automation disabled auto-lock (D32 forbids it)",
                   "the automation wrote onto a live window (D43/D46 forbid it)")
-TEARDOWN = re.compile(r"^_+ ERROR at teardown of (.+?) _+$", re.M)
-SECTION_END = re.compile(r"^(=+ .* =+|_+ .+ _+)$", re.M)
+# every block of the ERRORS section, one per -rfE ERROR row and in the same order (pytest writes both from one list)
+ERROR_BLOCK = re.compile(r"^_+ ERROR (at setup of|at teardown of|collecting) (.+?) _+$", re.M)
+# a section header has a word after its underscores; pytest's frame separators (`_ _ _ … _`) never do
+SECTION_END = re.compile(r"^(=+ .* =+|_+ [^\W_].* _+)$", re.M)
 
 
 def outcome(output: str) -> tuple[list[str], list[str]]:
-    """The node ids pytest's short summary (-rfE) lists as FAILED and as ERROR."""
-    rows = SUMMARY.findall(output)
+    """The node ids pytest's short summary (-rfE) lists as FAILED and as ERROR; lines above the summary never count."""
+    start = SUMMARY_START.search(output)
+    rows = SUMMARY.findall(output, start.end()) if start else []
     return [t for kind, t in rows if kind == "FAILED"], [t for kind, t in rows if kind == "ERROR"]
 
 
@@ -537,16 +541,21 @@ def guard_errors(output: str) -> list[str]:
     """The ERROR node ids whose teardown failed on one of the policy fixture's guards (review n1).
 
     The -rfE row is cut to the terminal width, so the message is read from the `E   AssertionError:` line of the
-    test's block in the ERRORS section, and the block's test name is matched to its ERROR row."""
+    test's block in the ERRORS section. A block's header names only the test function, so the k-th block is paired
+    with the k-th ERROR row, which gives its full node id; the pairing must agree on the name, or nothing counts."""
     errored = outcome(output)[1]
+    summary = SUMMARY_START.search(output)
+    blocks = list(ERROR_BLOCK.finditer(output, 0, summary.start() if summary else len(output)))
+    if len(blocks) != len(errored):
+        return []
     hits = []
-    for header in TEARDOWN.finditer(output):
+    for header, node in zip(blocks, errored):
+        if header.group(1) != "at teardown of" or node.split("::", 1)[-1].replace("::", ".") != header.group(2):
+            continue
         end = SECTION_END.search(output, header.end())
         block = output[header.end():end.start() if end else len(output)]
-        if not any(re.search(r"^E\s+AssertionError: " + re.escape(m) + "$", block, re.M) for m in GUARD_MESSAGES):
-            continue
-        test = header.group(1)
-        hits += [t for t in errored if t.split("::", 1)[-1].replace("::", ".") == test and t not in hits]
+        if any(re.search(r"^E\s+AssertionError: " + re.escape(m) + "$", block, re.M) for m in GUARD_MESSAGES):
+            hits.append(node)
     return hits
 
 
@@ -567,16 +576,17 @@ def named(test: str, killers: list[str]) -> bool:
 def judge(name: str, killers: list[str], rc: int | None, output: str) -> tuple[str, bool]:
     """The printed verdict, and whether it is a kill: only a FAILED test counts, and with named killers only a named one.
 
-    A teardown ERROR on one of the policy fixture's guards counts as a FAILED test (review n1)."""
+    For a whole-suite entry (no killers), a teardown ERROR on one of the policy fixture's guards counts as a FAILED
+    test (review n1); a named entry is killed by a FAILED named test only."""
     if rc is None:
         return f"TIMEOUT   {name}", False
     failed, errored = outcome(output)
     hits = [t for t in failed if named(t, killers)]
     if hits:
         return f"killed    {name} by {', '.join(hits if killers else hits[:1])}", True
-    guarded = [t for t in guard_errors(output) if named(t, killers)]
+    guarded = [] if killers else guard_errors(output)
     if guarded:
-        return f"killed    {name} by {', '.join(guarded if killers else guarded[:1])} (teardown guard)", True
+        return f"killed    {name} by {guarded[0]} (teardown guard)", True
     if rc == 0:
         return f"SURVIVED  {name}" + (f" (named: {', '.join(killers)})" if killers else ""), False
     return f"ERRORED   {name}: {', '.join(errored) or f'no FAILED test (exit {rc})'}", False

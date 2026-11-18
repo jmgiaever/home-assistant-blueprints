@@ -15,7 +15,9 @@ SAMPLE = ("..F.F.E\n=========================== short test summary info ========
 
 # n1: the shape of a real run (`pytest -q -rfE -x`, the D32 mutant against tests/test_10_window.py, cut down): the
 # test body passed and only the `policy` fixture's teardown assert caught the mutant. The -rfE row is cut to the
-# terminal width; the message is on the E line in the ERRORS section.
+# terminal width; the message is on the E line in the ERRORS section. Pytest's frame separators (`_ _ _ … _ `) end in
+# a space, as they do in the real output; the parser must not take them for section headers either way.
+SEPARATOR = "_ " * 40
 SAMPLE_TEARDOWN = (
     "..E\n"
     "==================================== ERRORS ====================================\n"
@@ -24,6 +26,22 @@ SAMPLE_TEARDOWN = (
     "    def finalizer() -> None:\n"
     '        """Yield again, to finalize."""\n'
     "    \n"
+    ">       runner.run(async_finalizer(), context=context)\n"
+    "\n"
+    ".venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:330: \n"
+    + SEPARATOR + "\n"
+    "/home/u/.local/share/uv/python/cpython-3.14.7-linux-x86_64-gnu/lib/python3.14/asyncio/runners.py:128: in run\n"
+    "    return self._loop.run_until_complete(task)\n"
+    "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+    ".venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:322: in async_finalizer\n"
+    "    await gen_obj.__anext__()\n"
+    + SEPARATOR + "\n"
+    "\n"
+    "hass = <HomeAssistant STOPPED>\n"
+    "fake = <tests.fakes.FakeTTLock object at 0x7510775060d0>\n"
+    "\n"
+    "    @pytest.fixture\n"
+    "    async def policy(hass: HomeAssistant, fake: FakeTTLock, hooks, notifications, clock, freezer):\n"
     "        yield _setup\n"
     "    \n"
     "        if hass.states.get(AUTOMATION) is not None:\n"
@@ -104,6 +122,39 @@ def test_n1_each_teardown_is_judged_on_its_own_block() -> None:
     assert mc.outcome(both)[1] == ["tests/test_10_window.py::test_t30_window_end_is_clamped_to_2359",
                                    "tests/test_10_window.py::test_t37_a_second_unlock_during_a_live_window_writes_nothing"]
     assert mc.guard_errors(both) == ["tests/test_10_window.py::test_t37_a_second_unlock_during_a_live_window_writes_nothing"]
+
+
+def test_n1_frame_separators_never_end_a_block_even_without_their_trailing_space() -> None:
+    assert SAMPLE_TEARDOWN.count(SEPARATOR + "\n") == 2
+    stripped = SAMPLE_TEARDOWN.replace(SEPARATOR + "\n", SEPARATOR.rstrip() + "\n")
+    assert mc.guard_errors(stripped) == ["tests/test_10_window.py::test_t30_window_end_is_clamped_to_2359"]
+
+
+def test_n1_a_named_entry_is_not_killed_by_a_guard_teardown() -> None:
+    assert mc.judge("m", ["tests/test_10_window.py::test_t30_window_end_is_clamped_to_2359"], 1, SAMPLE_TEARDOWN) == (
+        "ERRORED   m: tests/test_10_window.py::test_t30_window_end_is_clamped_to_2359", False)
+
+
+def test_failed_rows_count_only_in_the_short_summary() -> None:
+    stray = SAMPLE.replace("..F.F.E\n", "..F.F.E\nFAILED tests/test_99_stray.py::test_logged - a FAILED line in a captured log\n"
+                                         "ERROR tests/test_99_stray.py::test_logged_too - and an ERROR one\n")
+    assert mc.outcome(stray) == mc.outcome(SAMPLE)
+    assert mc.outcome(stray.split("=========================== short test summary info")[0]) == ([], [])
+
+
+def test_n1_the_same_function_name_in_another_file_does_not_count() -> None:
+    errors, summary = SAMPLE_TEARDOWN.split("=========================== short test summary info")
+    body = errors.split("==================================== ERRORS ====================================\n")[1]
+    other = body.replace("E       AssertionError: the automation disabled auto-lock (D32 forbids it)\n",
+                         "E       AssertionError: Detected lingering timers\n")
+    output = ("..EE\n==================================== ERRORS ====================================\n"
+              + other + body + "=========================== short test summary info" + summary.replace(
+                  "ERROR tests/test_10_window.py::test_t30_window_end_is_clamped_to_2359 - Asser...\n",
+                  "ERROR tests/test_10_window.py::test_t30_window_end_is_clamped_to_2359 - Asser...\n"
+                  "ERROR tests/test_11_day_window.py::test_t30_window_end_is_clamped_to_2359 - Asser...\n"))
+    assert mc.outcome(output)[1] == ["tests/test_10_window.py::test_t30_window_end_is_clamped_to_2359",
+                                     "tests/test_11_day_window.py::test_t30_window_end_is_clamped_to_2359"]
+    assert mc.guard_errors(output) == ["tests/test_11_day_window.py::test_t30_window_end_is_clamped_to_2359"]
 
 
 def test_n1_the_guard_messages_are_the_ones_conftest_asserts() -> None:
