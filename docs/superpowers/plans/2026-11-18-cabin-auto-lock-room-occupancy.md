@@ -165,7 +165,7 @@ the task that owns the code:
 | File | Change | Task |
 |---|---|---|
 | `pyproject.toml`, `uv.lock` | plugin 0.13.375 (HA 2026.10.4), no override | 1 |
-| `automation/cabin_auto_lock.yaml`, `tests/fakes.py`, `tests/test_00_harness.py`, `tests/test_12_window_failures.py` | D94: the two passage writes lose `continue_on_error`; `raise_on(error=)`; T122 replaces the old HA-fact pin; T119–T121 | 1b |
+| `automation/cabin_auto_lock.yaml`, `tests/fakes.py`, `tests/test_00_harness.py`, `tests/test_12_window_failures.py` | D94: the two passage writes lose `continue_on_error`; the stuck-clear message names an open bolt; `raise_on(error=)`; T122 replaces the old HA-fact pin; T119–T121, T123 | 1b |
 | `tests/test_00_harness.py` | HA version pin; `report`, `restore_fresh`, `reload_automation`, `until` harness tests | 1, 2 |
 | `tests/conftest.py` | `HYTTA`, `BEDROOM2`, `hm`, `ticks`, `put`, `report`, `arrive`, `restore_fresh`, `reload_automation`, the `until` fixture; `policy(present=, initial=)`; the new default inputs | 2 |
 | `automation/cabin_auto_lock.yaml` | inputs and descriptions (2); H moves (3); lazy activity, t_B, label activity (4); R6 (5); *A* = V, cap, label departure clause (6); blueprint description (7) | 2–7 |
@@ -176,7 +176,7 @@ the task that owns the code:
 | `tests/test_18_room_interface.py` | T117 (inputs), T118 (README and description) | 2, 7 |
 | `tests/test_02_timer.py`, `test_05_settle.py`, `test_08_label.py`, `test_12_window_failures.py` | re-anchored (D76, D77, D78) | 3, 4 |
 | `README.md` | the rooms-and-departures paragraph, the input table | 7 |
-| `scripts/mutation_check.py` | `--only` (1); 2 D94 mutations (1b); named killers, 50 new mutations, 2 re-anchored (8) | 1, 1b, 8 |
+| `scripts/mutation_check.py` | `--only` (1); 4 D94 mutations (1b); named killers, 50 new mutations, 2 re-anchored (8) | 1, 1b, 8 |
 | `tests/test_32_mutation_check.py` | new: the runner's verdict rules | 8 |
 | `scripts/cabin_field/fetch.py` | HTTPS base; `presence` kind (on-site flag only) | 9 |
 | `scripts/cabin_field/occupancy.py` | new: B26 metrics (a)–(e) | 9 |
@@ -274,16 +274,16 @@ restores amendment 1's "a raising write ends the run". Checked in a scratch copy
 suite is then `1 failed, 392 passed` on 2026.10.4, the one failure being the harness pin of the old HA fact.
 
 **Files:**
-- Modify: `automation/cabin_auto_lock.yaml` (two lines), `tests/fakes.py` (`raise_on(…, error=)`),
-  `tests/test_00_harness.py` (T122 replaces the old pin), `tests/test_12_window_failures.py` (T119–T121),
-  `scripts/mutation_check.py` (two entries)
+- Modify: `automation/cabin_auto_lock.yaml` (two lines, plus one clause in the stuck-clear message), `tests/fakes.py`
+  (`raise_on(…, error=)`), `tests/test_00_harness.py` (T122 replaces the old pin), `tests/test_12_window_failures.py`
+  (T119–T121, T123), `scripts/mutation_check.py` (four entries)
 
 **Interfaces:**
 - Consumes: Task 1's environment and `--only`.
-- Produces: `FakeTTLock.raise_on(service: str, times: int = 1, error: type[Exception] = RequestFailed)`; the two D94
+- Produces: `FakeTTLock.raise_on(service: str, times: int = 1, error: type[Exception] = RequestFailed)`; the four D94
   mutation entries, named in Task 8.
 
-**Binding:** the six † tests and the other seven blueprint tests from Task 1 Step 4 are **not edited**; they go
+**Binding:** the seven † tests and the other six blueprint tests from Task 1 Step 4 are **not edited** (review m1); they go
 green from the blueprint change alone. The only assertion change is `test_00`'s old pin, which pins an HA fact (its
 own probe automation, no blueprint) that 2026.10 changed; T122 replaces it. If any other existing test needs an edit
 to pass, stop and report.
@@ -303,29 +303,42 @@ to pass, stop and report.
       `vacant` (deferred); the next tick ≥ 30 s later raises the arrival-window notice and repairs the window.
     - **T120** `test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried`: as T32 with
       `error=HomeAssistantError`: `VACATE` at the settle (the bolt locked), *W* kept; the 15:10 tick raises "could not
-      end the passage window" with one push; the clear that succeeds forgets *W* and dismisses the notice.
+      end the passage window" with one push, and its message does **not** contain "The door is also unlocked." (the
+      bolt is locked); the clear that succeeds forgets *W* and dismisses the notice.
     - **T121** `test_t121_a_clear_that_raises_while_the_window_is_already_off`: the passage sensor reads `off`
       before the settle (the lock's own schedule ended it, or the clear took effect before the raise); the clear
       raises once → *W* kept after that run; the next tick ends the window and forgets *W*; no stuck-clear notice.
-      If the blueprint never calls the clear while the sensor reads `off`, pin what it does instead (that *W* ends
-      up forgotten and no notice is raised) and say so in the report.
+      The clear is always called while *W* is recorded (`clear_due: "{{ not w_none or live or boot_pending }}"`).
+      Setup hint (review m2): turn the sensor off after the last tick before *H*, so no repair (which needs
+      `exec_ts < h_now`) rewrites the window first.
+    - **T123** `test_t123_gateway_offline_the_bolt_and_the_clear_both_raise` (review I1): before the settle,
+      `raise_on("lock.lock", times=100)` and `raise_on("ttlock.configure_passage_mode", times=100)`. At *H*: the lock
+      reads `unlocked`, *W* is kept, no notice. At the first tick ≥ *H* + 5 min: "could not end the passage window"
+      with exactly one push, and its message ends "The door is also unlocked.". Then let both calls succeed (reset the
+      fake's raise counters through a small fake method if none exists): the next tick locks the door, clears the
+      window, forgets *W* and dismisses the notice.
 - [ ] **Step 2: Run them.** `uv run pytest tests/test_00_harness.py tests/test_12_window_failures.py -q -k "t119 or
   t120 or t121 or t122"` (in the background; a failing one may hang for 120 s). Expected: T119, T120 and T121 FAIL
-  (hang or assertion) on the current blueprint; T122 PASSES at once (it pins HA, not the blueprint; its mutation
+  (hang or assertion) on the current blueprint, and so does T123; T122 PASSES at once (it pins HA, not the blueprint; its mutation
   proof is that the deleted test it replaces failed in Task 1).
 - [ ] **Step 3: Implement.** In `automation/cabin_auto_lock.yaml` delete the `continue_on_error: true` line of the
   arrival write (`ttlock.configure_passage_mode` with `enabled: true`, before the `wait_template` on `'on'`) and of
   the settle's clear (`enabled: false`, before the `wait_template` on `'off'`). Add one comment at each: "no
-  continue_on_error: a raising write must end the run (D29, D94)". Change nothing else.
+  continue_on_error: a raising write must end the run (D29, D94)". Then, in the stuck-clear notice ("Cabin auto-lock:
+  could not end the passage window"), append to the end of its `message` the clause
+  `{{ ' The door is also unlocked.' if not is_state(lock_entity, 'locked') else '' }}` (review I1, the controller's
+  decision; the title stays, so T32/T55/T57/T58 keep passing). Change nothing else.
 - [ ] **Step 4: Run the window modules, then the suite.**
   - `uv run pytest tests/test_00_harness.py tests/test_07_stale_countdown.py tests/test_10_window.py
     tests/test_11_day_window.py tests/test_12_window_failures.py -q`: all pass, no lingering-task error.
   - `git diff HEAD -- tests/test_07_stale_countdown.py tests/test_11_day_window.py` is empty, and in
-    `tests/test_12_window_failures.py` the diff only adds T119–T121.
-  - `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run pytest -q`. Expected: `397 passed` (394 − the old pin
-    + T122 + T119–T121). `uv run ruff check .`: clean.
-- [ ] **Step 5: Mutations** (two new entries in the existing `(name, anchor, replacement)` form; Task 8 names their
-  killers):
+    `tests/test_12_window_failures.py` the diff only adds T119–T121 and T123.
+  - `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run pytest -q`. Expected: `398 passed` (394 − the old pin
+    + T122 + T119–T121 + T123). `uv run ruff check .`: clean.
+- [ ] **Step 5: Mutations** (four new entries in the existing `(name, anchor, replacement)` form; Task 8 names their
+  killers). The two message mutants anchor on the clause as implemented: "D94: the stuck-clear message never names
+  the open bolt" (the clause → nothing) and "D94: the stuck-clear message names the bolt even when it is locked"
+  (`if not is_state(lock_entity, 'locked')` → `if true`). The two `continue_on_error` mutants:
 
 ```python
     # ---- D94: a raising passage write ends the run (2026-11-17 spec D94) ----
@@ -346,10 +359,12 @@ flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_c
   --only "replace max with assignment in R0" \
   --only "renew or repair after the cabin settled" \
   --only "D94: the clear keeps continue_on_error" \
-  --only "D94: the arrival write keeps continue_on_error"
+  --only "D94: the arrival write keeps continue_on_error" \
+  --only "D94: the stuck-clear message never names the open bolt" \
+  --only "D94: the stuck-clear message names the bolt even when it is locked"
 ```
 
-  Expected: five `killed` lines and `all 5 mutations killed`. A `SURVIVED` line: stop and report.
+  Expected: seven `killed` lines and `all 7 mutations killed`. A `SURVIVED` line: stop and report.
 - [ ] **Step 6: Commit.** The message names the single assertion change (the old HA-fact pin → T122) and why.
 
 ```bash
@@ -553,7 +568,7 @@ def test_t117_resting_lock_bolt_off_names_its_cost() -> None:
 
   Then add the five `!input` variables after `motion_delay: !input motion_delay` in `variables:`.
 - [ ] **Step 5: Run the tests, then the full suite.** The two modules pass. The full suite (under `flock`) gives
-  `409 passed` (397 after Task 1b + 4 harness + 5 parametrized T117 delays + 3 other T117). Ruff is clean.
+  `410 passed` (398 after Task 1b + 4 harness + 5 parametrized T117 delays + 3 other T117). Ruff is clean.
 - [ ] **Step 6: Commit.**
 
 ```bash
@@ -2245,9 +2260,15 @@ def judge(name: str, killers: list[str], rc: int | None, output: str) -> tuple[s
   - "R6 counts only the state `home` as present" is the existing "count only the home state as present", which names
     no killer. T100 now kills it too.
   - RF5's guard is "R6 ignores presence", which names both T97 and RF5.
-  Also give Task 1b's two D94 entries their named killers (append the fourth field):
+  Also give Task 1b's four D94 entries their named killers (append the fourth field):
   - "D94: the clear keeps continue_on_error" → `tests/test_11_day_window.py::test_t50b_a_settled_cabin_whose_clear_raised_gets_no_renewal`,
     `tests/test_12_window_failures.py::test_t32_a_persistently_raising_clear_is_reported_after_five_minutes`,
+    `tests/test_12_window_failures.py::test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried`,
+    `tests/test_12_window_failures.py::test_t121_a_clear_that_raises_while_the_window_is_already_off`,
+    `tests/test_12_window_failures.py::test_t123_gateway_offline_the_bolt_and_the_clear_both_raise`;
+  - "D94: the stuck-clear message never names the open bolt" →
+    `tests/test_12_window_failures.py::test_t123_gateway_offline_the_bolt_and_the_clear_both_raise`;
+  - "D94: the stuck-clear message names the bolt even when it is locked" →
     `tests/test_12_window_failures.py::test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried`;
   - "D94: the arrival write keeps continue_on_error" →
     `tests/test_12_window_failures.py::test_t31_a_raising_arrival_write_is_repaired_by_the_tick_with_a_notification`,
@@ -2261,7 +2282,7 @@ def judge(name: str, killers: list[str], rc: int | None, output: str) -> tuple[s
     row with that real output shape to `tests/test_32_mutation_check.py`.
   - **n2:** before the unnamed entries, run the whole suite once on the real blueprint and require it green
     (`BASELINE RED` otherwise), so one red test cannot count as 52 kills.
-- [ ] **Step 6: Run the unit test, then the battery** in the background (106 mutations):
+- [ ] **Step 6: Run the unit test, then the battery** in the background (108 mutations):
 
 ```bash
 uv run pytest tests/test_32_mutation_check.py -q
@@ -2271,9 +2292,9 @@ flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_c
   Expected:
   - the unit test passes;
   - no `BASELINE RED`, `ANCHOR`, `SURVIVED`, `ERRORED` or `TIMEOUT` line;
-  - 54 `killed … by tests/…` lines that name their killers (50 W-5 + 2 re-anchored + 2 D94), plus 52 that name the
+  - 56 `killed … by tests/…` lines that name their killers (50 W-5 + 2 re-anchored + 4 D94), plus 52 that name the
     first failing test of the whole suite;
-  - the last line `all 106 mutations killed`.
+  - the last line `all 108 mutations killed`.
 
   If a problem line appears:
   - **SURVIVED:** the named test is missing or too weak. Strengthen it: red against the mutant first (re-run with
@@ -2288,7 +2309,7 @@ flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_c
 
 ```bash
 git add scripts/mutation_check.py tests/test_32_mutation_check.py
-git commit -m "test(cabin-auto-lock): W-5 mutation battery with named killers — 50 new, 2 re-anchored, 2 D94 named, all 106 killed"
+git commit -m "test(cabin-auto-lock): W-5 mutation battery with named killers — 50 new, 2 re-anchored, 4 D94 named, all 108 killed"
 ```
 
 ---
@@ -2581,7 +2602,7 @@ and commit:
 | D92 amended decisions | 7 | README and description |
 | D93, V22 gate | 11 | B19 before Task 12 |
 | §6 interface | 2, 7 | inputs, descriptions, README; T117, T118 |
-| §7 tests and mutations | 3–8 | T80–T116, RF1–RF5; `scripts/mutation_check.py` (106, each new one with a named killer) |
+| §7 tests and mutations | 3–8 | T80–T116, RF1–RF5; `scripts/mutation_check.py` (108, each new one with a named killer) |
 | §8 deploy and acceptance | 11–13 | B19–B26 |
 | a3f0007 P1, P2, P3 | 6, 4, 5–6 | T111's H 16:03:32; `>= 5` and T88c/T88f; T115, T116 and the K24 note |
 | W-6 P4 | 2, 3, 7 | T80b; the M description and README warning |
@@ -2619,5 +2640,15 @@ All 9 findings are accepted; none is pushed back.
 | The harness pins HA 2026.10.4 (plugin 0.13.375, no override), not 2026.11.1 | Task 1, Tech Stack, file table | The plugin cannot load 2026.11.1 (`httpx2` alias, then a removed HA helper); 2026.10.4 shares the cabin's `continue_on_error` semantics (D94). The live version stays 2026.11.1 (Task 12 unchanged) |
 | Task 1 no longer runs the m5 mutants | Task 1 Step 5 → Task 1b Step 5 | On 2026.10.4 the suite is red on 14 known tests until Task 1b, and a red suite kills every mutant |
 | New Task 1b: the two passage writes lose `continue_on_error`; T119–T122; two mutations | Task 1b | Spec D94: restores D29 (a raising write ends the run). The 13 blueprint tests that fail on 2026.10.4 go green unedited; the HA-fact pin in `test_00` is replaced by T122 |
-| Counts: Task 2 `409 passed`; Task 8 106 mutations (54 named + 52 whole-suite); "48 rows" → 46 (n3); n1/n2 written into Task 8 | Tasks 2, 8, coverage map | Follows from Task 1b; n1–n3 from re-review 3cccfaa, checked against the code in the build's pre-flight |
+| Counts: Task 2 `410 passed`; Task 8 108 mutations (56 named + 52 whole-suite); "48 rows" → 46 (n3); n1/n2 written into Task 8 | Tasks 2, 8, coverage map | Follows from Task 1b; n1–n3 from re-review 3cccfaa, checked against the code in the build's pre-flight |
 | The brief's A2 ("adapt the 6 hang-only tests") needs no harness change | Task 1b Binding | They hang only because the run now continues into a 10 s wait under the frozen clock; once the write ends the run again they pass unmodified (checked: full suite on 2026.10.4 with the fix, no harness change) |
+
+## D94 review, 2026-11-18 (slot 6, review/w5-d94 8d63e1a, verdict approve with changes): finding → change
+
+| Finding | Response | Change |
+|---|---|---|
+| **I1** gateway offline: the bolt and the clear both raise; the "could not be locked" notice is never reached | accepted; the controller chose the optional message fix | Task 1b: T123; the stuck-clear message appends "The door is also unlocked." while the lock is not `locked`; T120 pins its absence; two message mutants; spec §11.1 and D94 |
+| **m1** "six † … other seven" | accepted | Task 1b Binding: seven † and six others. (The brief's "6 hang-only" is class (a); the seventh †, t58, is class (b).) |
+| **m2** T121's fallback is moot and passes on the mutant | accepted | fallback dropped, setup hint added, T121 named as a killer |
+| **m3–m6** spec wording | accepted | §11.1: unavailable entities are skipped; the per-tick lock push on 2026.10+; the notify `sequence` scope; D94 declares D14 amended |
+| Counts | follow | Task 1b `398 passed`, 7 mutants; Task 2 `410 passed`; Task 8 108 (56 named + 52) |
