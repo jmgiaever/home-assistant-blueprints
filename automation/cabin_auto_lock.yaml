@@ -533,9 +533,10 @@ actions:
           {%- if s.state == 'on' and now_ts - as_timestamp(s.last_changed) < 45 -%}{%- set ns.v = true -%}{%- endif -%}
         {%- endfor -%}
         {{ ns.v }}
+      # D91 (Task 6 review I1): after a confirmed departure an unlock pushes by min(U, V), as motion pushes by A = V
       push_delay_minutes: >-
         {%- if trigger.id == 'activity_motion' and not (trigger.to_state.state == 'off' and bed_veto) -%}{{ awake_minutes }}
-        {%- elif occupy_requested and operator_trusted -%}{{ unlock_delay }}
+        {%- elif occupy_requested and operator_trusted -%}{{ ([unlock_delay, vacancy_delay] | min) if departure_confirmed else unlock_delay }}
         {%- elif arrival_push -%}{{ presence_delay }}
         {%- else -%}0{%- endif -%}
       push_ts: "{{ (now_ts + (push_delay_minutes | float(0)) * 60) | round(0, 'ceil') | int }}"

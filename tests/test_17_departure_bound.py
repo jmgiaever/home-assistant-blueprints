@@ -38,6 +38,7 @@ async def test_t102_departure_lock_off_still_caps(hass, fake: FakeTTLock, policy
     await until(14, 6, 0)
     assert fake.calls_of("lock.lock") == []
     assert helper_ts(hass) == hm(14, 51, 0)
+    assert hass.states.get(STATE).state == "vacant"               # D87: the label clause ignores departure_lock
     await until(14, 50, 59)
     assert fake.calls_of("lock.lock") == []
     await until(14, 51, 0)
@@ -144,4 +145,22 @@ async def test_rf4_a_vanished_tracker_bounds_the_door_by_v(hass, fake: FakeTTLoc
     assert fake.calls_of("lock.lock") == []
     assert helper_ts(hass) == hm(14, 50, 0)
     await until(14, 50, 0)
+    assert fake.calls == VACATE
+
+
+async def test_d91_an_unlock_after_a_confirmed_departure_is_bounded_by_v(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """D91 (Task 6 review I1): with U = 60 > V = 45, an unlock after a confirmed departure pushes by min(U, V). The cap
+    runs only on R6's triggers, so a push by U would hold until the 14:15 tick's cap at 15:00, 49 min after the unlock."""
+    await scene(hass, fake, freezer, policy, until, unlock_delay=60)
+    await until(14, 1, 0); await put(hass, JOACHIM, "not_home")
+    await until(14, 6, 0)
+    assert fake.calls == VACATE                                   # R6
+    await until(14, 11, 0)
+    fake.unlocked_by("unlock by passcode", "Lukas")               # untracked, trusted
+    await hass.async_block_till_done()
+    assert helper_ts(hass) == hm(14, 56, 0)                       # now + V, not now + U (15:11)
+    fake.reset_calls()
+    await until(14, 55, 59)
+    assert fake.calls_of("lock.lock") == []
+    await until(14, 56, 0)
     assert fake.calls == VACATE
