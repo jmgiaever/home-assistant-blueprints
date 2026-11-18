@@ -587,6 +587,27 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ cap_ts }}"
+  # ---- D95: a settle or R6 first applying > 5 min after H (not 5 min ago; by the run's minute, D49) sets H := now first ----
+  - if:
+      - condition: template
+        value_template: >-
+          {%- set prev = (now_ts // 60 * 60) - 300 -%}
+          {%- set conf_prev = presence_entities | count > 0 and not persons_present and prev + 1 >= t_depart + departure_delay * 60 -%}
+          {%- set ns = namespace(active=false) -%}
+          {%- for s in expand(motion_sensors) -%}
+            {%- set rep = as_timestamp(s.last_reported) -%}
+            {%- if s.state == 'on' and rep - as_timestamp(s.last_changed) >= 5 and rep > t_bed + 45 and prev - rep < (vacancy_delay if conf_prev else motion_delay) * 60 -%}
+              {%- set ns.active = true -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{ helper_ok and (state_attr(vacancy_helper, 'timestamp') | float(0)) < prev
+             and ((r6_lock and not conf_prev) or (settle_due and ns.active)) }}
+    then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "{{ vacancy_helper }}"
+        data:
+          timestamp: "{{ now_ts }}"
   # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
   #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
   - variables:

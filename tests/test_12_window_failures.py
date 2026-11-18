@@ -3,7 +3,8 @@
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .conftest import CLEAR, KITCHEN, LOCK_CALL, STATE, VACATE, at, local_ts, open_data, report, set_helper, w_is_none, w_ts
+from .conftest import (CLEAR, HYTTA, JOACHIM, KITCHEN, LIVING, LOCK_CALL, STATE, VACATE, arrive, at, helper_ts, hm,
+                       local_ts, open_data, put, report, set_helper, w_is_none, w_ts)
 from .fakes import LOCK, PASSAGE, FakeTTLock
 
 MIN = 60
@@ -346,3 +347,59 @@ async def test_t123_gateway_offline_the_bolt_and_the_clear_both_raise(hass, fake
     assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
     assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]
     assert len(hooks["notify"]) == 1
+
+
+# ---- D95 (branch review I1): a policy that first applies more than 5 min after H sets H := now first ----
+
+async def test_t125_a_late_settle_with_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, until, notifications, hooks) -> None:
+    """Probe a: the lazy activity (D78) holds the settle 80 min past H; the settle at 12:30 sets H := 12:30 and fails,
+    so the stuck-clear notice comes from 12:35 with exactly one push."""
+    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **HYTTA)
+    await until(9, 5); await arrive(hass, fake)
+    await until(9, 10); await put(hass, LIVING, "on")              # H 11:10, no idle ever
+    for h, m in [(9, 15), (9, 25), (9, 35), (9, 45), (9, 55), (10, 5), (10, 15), (10, 25), (10, 30)]:
+        await until(h, m); await report(hass, LIVING)              # active until 12:30
+    fake.raise_on("lock.lock", times=1000); fake.raise_on("ttlock.configure_passage_mode", times=1000)
+    await until(12, 0); assert fake.calls == []
+    await until(13, 30)
+    assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
+    assert len(hooks["notify"]) == 1
+    assert helper_ts(hass) == hm(12, 30)                           # the settle's H := now, not moved again
+
+
+async def test_t126_r6_with_h_long_past_and_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, until, notifications, hooks) -> None:
+    """Probe b: M = 60, the living sensor active (D78) past H; R6 at 10:50 cannot lock, the door stays unlocked with
+    nobody home; the stuck-clear notice comes with exactly one push."""
+    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **{**HYTTA, "motion_delay": 60})
+    await until(9, 5); await arrive(hass, fake)
+    await until(9, 10); await put(hass, LIVING, "on")              # H 10:10, no idle ever
+    for m in range(20, 101, 10):                                   # 09:20 … 10:40
+        await until(9 + m // 60, m % 60); await report(hass, LIVING)
+    fake.raise_on("lock.lock", times=1000); fake.raise_on("ttlock.configure_passage_mode", times=1000)
+    await until(10, 45); assert fake.calls == []
+    await put(hass, JOACHIM, "not_home")                           # R6 at 10:50: H is 40 min past
+    await until(12, 30)
+    assert fake.calls_of("lock.lock") != []                        # R6 and the settles tried
+    assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
+    assert len(hooks["notify"]) == 1
+    assert hass.states.get(LOCK).state == "unlocked"
+
+
+async def test_t129_an_on_time_settle_leaves_h_unchanged(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """D95 moves H only for a late first application: a settle at the first tick after H (the lazy activity ended
+    between H and that tick), and a settle at H itself, keep H, and so do the ticks that follow them."""
+    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **HYTTA)
+    await until(9, 5); await arrive(hass, fake)
+    await until(9, 10); await put(hass, LIVING, "on")              # H 11:10
+    await until(9, 12); await report(hass, LIVING)                 # active until 11:12, past H
+    await until(11, 14, 59)
+    assert fake.calls == [] and helper_ts(hass) == hm(11, 10)
+    await until(11, 15, 1)                                         # the first tick after H settles, its run 1 s late
+    assert fake.calls == VACATE
+    await until(11, 45)                                            # six more ticks, each one more than 5 min past H
+    assert helper_ts(hass) == hm(11, 10)
+    await put(hass, LIVING, "off")                                 # H 13:45; the cabin settles at H
+    await until(13, 44, 59)
+    assert helper_ts(hass) == hm(13, 45)
+    await until(14, 30)                                            # the settle at 13:45 and nine ticks after it
+    assert helper_ts(hass) == hm(13, 45)
