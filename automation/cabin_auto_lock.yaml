@@ -340,6 +340,12 @@ triggers:
     entity_id: !input presence_entities
     not_from: ["unavailable", "unknown"]
     not_to: ["unavailable", "unknown"]
+  - id: departure
+    trigger: state
+    entity_id: !input presence_entities
+    to: null
+    for:
+      minutes: !input departure_delay
   - id: lock_event
     trigger: state
     entity_id: !input last_trigger_sensor
@@ -421,6 +427,19 @@ variables:
       {%- endif -%}
     {%- endfor -%}
     {{ ns.present }}
+  automation_age: "{{ (now() - as_datetime(this.last_changed)).total_seconds() }}"
+  load_ts: "{{ as_datetime(this.last_changed).timestamp() }}"
+  # D83: the departure time; clamped so that states restored at a start or reload count for nothing
+  t_depart: >-
+    {%- set ns = namespace(t=load_ts + 120) -%}
+    {%- for s in expand(presence_entities) -%}
+      {%- set ns.t = [ns.t, as_timestamp(s.last_changed)] | max -%}
+    {%- endfor -%}
+    {{ ns.t }}
+  # D79/D80/D85: nobody tracked present for D (1 s tolerance between the for-timer and now(), plan call 2)
+  departure_confirmed: >-
+    {{ presence_entities | count > 0 and not persons_present and automation_age >= 120
+       and now_ts + 1 >= t_depart + departure_delay * 60 }}
   # D72, D91: the awake window A in minutes (Task 6 makes it V once a departure is confirmed)
   awake_minutes: "{{ motion_delay }}"
   # D78 (review N1): the latest bedroom on-edge. An off sensor counts from last_changed − 60 s (the Heiman holds on
@@ -446,6 +465,42 @@ variables:
       {%- endif -%}
     {%- endfor -%}
     {{ ns.on }}
+  # D81: motion since the departure (c = 120 s); unavailable/unknown sensors give no evidence, a round trip does
+  motion_since_departure: >-
+    {%- set ns = namespace(hit=false) -%}
+    {%- for s in expand(motion_sensors + resting_sensors) -%}
+      {%- set lc = as_timestamp(s.last_changed) -%}
+      {%- if s.state == 'on' and lc > t_depart -%}{%- set ns.hit = true -%}{%- endif -%}
+      {%- if s.state in ['on', 'off'] and lc > t_depart + 120 -%}{%- set ns.hit = true -%}{%- endif -%}
+    {%- endfor -%}
+    {%- for s in expand(motion_sensors) -%}
+      {%- if s.state == 'on' and as_timestamp(s.last_reported) > t_depart + 120 -%}{%- set ns.hit = true -%}{%- endif -%}
+    {%- endfor -%}
+    {{ ns.hit }}
+  # D82: an unlock since the departure, from the trigger sensor (a) or the lock entity (b); a co-revival (within 5 s of
+  # the auto-lock switch's last change) is neither
+  switch_changed_ts: "{{ expand(auto_lock_switch) | map(attribute='last_changed') | map('as_timestamp') | first | default(0) }}"
+  unlock_since_departure: >-
+    {%- set ns = namespace(hit=false) -%}
+    {%- for s in expand(last_trigger_sensor) -%}
+      {%- set v = s.state | lower -%}
+      {%- set t = as_timestamp(s.last_changed) -%}
+      {%- if 'unlock' in v and not (v is search('fail|try to|expired|passage')) and t > t_depart and (t - switch_changed_ts) | abs > 5 -%}
+        {%- set ns.hit = true -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- for s in expand(lock_entity) -%}
+      {%- set t = as_timestamp(s.last_changed) -%}
+      {%- if s.state == 'unlocked' and t > t_depart and (t - switch_changed_ts) | abs > 5 -%}
+        {%- set ns.hit = true -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.hit }}
+  departure_clear: "{{ not motion_since_departure and not unlock_since_departure }}"
+  # D84: R6 runs on its own trigger, the tick and lock_available
+  r6_trigger: "{{ trigger.id in ['departure', 'safety_net', 'lock_available'] }}"
+  r6_lock: "{{ r6_trigger and departure_confirmed and departure_clear and departure_lock }}"
+  r6_cap: "{{ r6_trigger and departure_confirmed and not (departure_clear and departure_lock) }}"
   # D77: only an arrival (known not present -> present after an absence of at least D) pushes by P
   arrival_push: >-
     {%- set on_site = namespace(before=false, after=false, away_s=0) -%}
@@ -464,7 +519,6 @@ variables:
     {%- endfor -%}
     {{ ns.recent }}
   classification: "{{ 'resting' if (persons_present or resting_recent) else 'vacant' }}"
-  automation_age: "{{ (now() - as_datetime(this.last_changed)).total_seconds() }}"
   settle_trigger: "{{ trigger.id in ['vacancy_time', 'lock_available', 'safety_net'] }}"
   settle_due: >-
     {{ settle_trigger and helper_ok and now_ts >= h_ts and not activity_on and automation_age >= 120 }}
@@ -505,6 +559,19 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ pull_ts }}"
+  # ---- R6 (D84): a departure lock sets H := now ----
+  - variables:
+      h_exec: "{{ state_attr(vacancy_helper, 'timestamp') | float(0) }}"
+      cap_ts: "{{ (now_ts + vacancy_delay * 60) | round(0, 'ceil') | int }}"
+  - if:
+      - condition: template
+        value_template: "{{ helper_ok and r6_lock and h_exec > now_ts }}"
+    then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "{{ vacancy_helper }}"
+        data:
+          timestamp: "{{ now_ts }}"
   # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
   #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
   - variables:
@@ -614,6 +681,7 @@ actions:
       policy: >-
         {%- if trigger.id == 'lock_event' and is_explicit_lock and event_is_fresh -%}vacant
         {%- elif trigger.id == 'night' and night_enabled -%}vacant
+        {%- elif r6_lock -%}vacant
         {%- elif settle_due -%}{{ classification }}
         {%- else -%}none{%- endif -%}
   # ---- explicit lock ends activity (R2) ----
