@@ -8,6 +8,7 @@ suite must go RED.
 
 from __future__ import annotations
 
+import argparse
 import pathlib
 import shutil
 import subprocess
@@ -278,13 +279,25 @@ def run_suite(repo_copy: pathlib.Path) -> int | None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Mutation check for automation/cabin_auto_lock.yaml")
+    parser.add_argument("--only", action="append", metavar="NAME",
+                        help="run only the mutation with this exact name (repeatable)")
+    args = parser.parse_args()
+    mutations = MUTATIONS
+    if args.only:
+        known = {name for name, _, _ in MUTATIONS}
+        unknown = [n for n in args.only if n not in known]
+        if unknown:
+            print("no such mutation: " + "; ".join(repr(n) for n in unknown), file=sys.stderr)
+            return 2
+        mutations = [m for m in MUTATIONS if m[0] in args.only]
     original = BLUEPRINT.read_text()
     problems: list[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         copy = pathlib.Path(tmp) / "repo"
         shutil.copytree(REPO, copy, ignore=shutil.ignore_patterns(".git", ".venv", ".pytest_cache", "__pycache__"))
         target = copy / "automation" / "cabin_auto_lock.yaml"
-        for name, anchor, replacement in MUTATIONS:
+        for name, anchor, replacement in mutations:
             count = original.count(anchor)
             if count == 0:
                 problems.append(f"ANCHOR  {name}: not found in the blueprint (list drifted)")
@@ -299,7 +312,7 @@ def main() -> int:
     if problems:
         print("\n".join(problems))
         return 1
-    print(f"all {len(MUTATIONS)} mutations killed")
+    print(f"all {len(mutations)} mutations killed")
     return 0
 
 

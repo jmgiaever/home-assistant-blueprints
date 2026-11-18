@@ -142,3 +142,10 @@ async def test_fake_lose_window_drops_the_schedule(hass: HomeAssistant, fake: Fa
     assert hass.states.get(PASSAGE).state == "on"
     fake.lose_window()
     assert fake.window is None and hass.states.get(PASSAGE).state == "off"
+
+
+def test_harness_runs_ha_2026_10_4() -> None:
+    """D88/D94: the harness runs HA 2026.10.4, the newest the test plugin loads. The cabin runs 2026.11.1, which
+    shares 2026.10's continue_on_error script semantics (spec D94); the plugin cannot load 2026.11.1."""
+    from homeassistant.const import __version__
+    assert __version__ == "2026.10.4"
