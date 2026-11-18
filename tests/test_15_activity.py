@@ -186,3 +186,32 @@ async def test_rf2_a_living_sensor_back_from_unavailable_counts_from_its_next_re
     assert fake.calls == []                                       # active until 12:10:40
     await until(12, 15, 0)
     assert fake.calls == VACATE
+
+
+async def test_d78_a_living_report_within_b_of_bedtime_does_not_count(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """Review I1 (Task 4): b = 45 s from the other side. A living report 30 s after the bedroom on-edge is the tail of
+    the walk to bed, not activity (on since 21:50, so P2 holds); b → 0 would keep the door free for A."""
+    await start(freezer, policy, 21, 40)
+    await until(21, 45); await arrive(hass, fake)
+    await until(21, 50); await put(hass, LIVING, "on")            # H 23:50
+    await until(22, 0, 0); await put(hass, BEDROOM, "on")         # t_B 22:00:00; H 22:15
+    await until(22, 0, 30); await report(hass, LIVING)            # before t_B + 45 s: not activity
+    await until(22, 14, 59)
+    assert fake.calls == []
+    await until(22, 15, 0)
+    assert fake.calls == VACATE
+
+
+async def test_d78_an_idle_bedroom_marks_bedtime_60_s_before_its_off(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """Review I1 (Task 4): the 60 s hold from the other side. The bedroom idles at 22:02:00, so t_B = 22:01:00 and the
+    living report at 21:59:50 (P2 holds: on since 21:50) is before t_B + 45 s; a longer hold would count it."""
+    await start(freezer, policy, 21, 40)
+    await until(21, 45); await arrive(hass, fake)
+    await until(21, 50); await put(hass, LIVING, "on")            # H 23:50
+    await until(21, 59, 50); await report(hass, LIVING)
+    await until(22, 0, 0); await put(hass, BEDROOM, "on")         # H 22:15
+    await until(22, 2, 0); await put(hass, BEDROOM, "off")        # t_B = 22:01:00
+    await until(22, 14, 59)
+    assert fake.calls == []
+    await until(22, 15, 0)
+    assert fake.calls == VACATE
