@@ -240,8 +240,10 @@ He talks about outcomes, not mechanisms, so the approach is the designer's call 
 - ***t_d*** (the departure time): the latest `last_changed` of the presence entities, clamped to no earlier than load
   time + 120 s (D83). Any presence state change moves it, including absent → absent (`not_home` ↔ `unknown`, a drive
   through other zones). That defers R6 (m7), and it also keeps `departure_confirmed` false, so *A* stays M and D91's
-  V bound does not apply until the churn stops for D (branch review m6; 6.5 days of data show two `unknown` blips, so
-  this is recorded, not hardened).
+  V bound does not apply until the churn stops for D (branch review m6; 6.5 days of data show two `unknown` blips).
+  The hardening (leave `unknown`/`unavailable` persons out of the *t_d* max) was considered and **rejected** by the
+  orchestrator: a flapping tracker while he sits still inside is exactly the lock-in case (direction b), and the
+  churn only ever bounds the door by M instead of V.
 - **Departure confirmed**: presence entities configured, nobody tracked present, now ≥ *t_d* + D, loaded ≥ 120 s.
 - **c** = 120 s: the longest tail a sensor may show after its last detection (2× the bedroom's 60 s idle, S2; D81).
 - **Motion since the departure** is one of:

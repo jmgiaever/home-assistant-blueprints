@@ -2662,6 +2662,6 @@ All 9 findings are accepted; none is pushed back.
 | **m8 / OWN-b** the bedroom's late off-edge as motion since the departure is pinned only by a label | accepted | T128; mutant "clause 2 ignores the bedroom sensors" (killer T128) |
 | **m1–m4** docs (occupancy sensors, "at most M (V …)", default 45 versus the 75-min warning, wording) | accepted | input descriptions, blueprint description, README; no behaviour change |
 | **m5** no P push through an away zone | accepted as a note | spec D77 build note; no code change |
-| **m6** presence churn keeps *A* = M | accepted as a note | spec §5.1 *t_d*; the hardening (leave `unknown`/`unavailable` out of *t_d*) only on the orchestrator's go |
+| **m6** presence churn keeps *A* = M | accepted as a note | spec §5.1 *t_d*; the hardening (leave `unknown`/`unavailable` out of *t_d*) was considered and rejected by the orchestrator: a flapping tracker while he sits still inside is the lock-in case |
 | **m9** stale `test_00` docstring | accepted | docstring says the plugin needs two shims for 2026.11.1 |
 | Counts | follow | battery 112 + 3 = 115 (63 named + 52 whole-suite) |
