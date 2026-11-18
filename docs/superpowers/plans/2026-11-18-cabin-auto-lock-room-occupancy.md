@@ -80,23 +80,53 @@ before their task.
     and leaves the grace at 14:03:30.123.
   - The existing default is both persons `not_home`, and `departure_lock: False` (D88). New tests use
     `**HYTTA` and `present=(JOACHIM,)`, so they run with Joachim `home` and Lukas `not_home`, as in spec §7.
+  - **Spec §7's premise about the existing tests is wrong** (review m6; recorded here, the approved spec is not
+    edited).
+    - It says the existing tests keep their timing because "Joachim `home`" by default gives *A* = M. The `policy`
+      fixture actually sets both persons `not_home`.
+    - So in existing tests the departure is confirmed 7 min after load (load + 120 s + D). From then on the cap,
+      *A* = V and the label's departure clause all apply, even with `departure_lock: False`.
+    - They still change no existing outcome, because V = M = 45 by default. The plan reviewer checked this:
+      - every `set_helper` is in the past or 4 s ahead;
+      - no existing test overrides `motion_delay`;
+      - every `occupied` expectation in `test_08_label.py` follows motion or an unlock after *t_d*.
+    - `test_12_window_failures.py`'s labels were not traced one by one. The full suite in Tasks 3–6 is the proof,
+      and a failure there is reported, not re-anchored.
+  - `until` and `clock` fire timers through `async_fire_time_changed`, which looks 0.5 s ahead. A timer due at a whole
+    second X fires when `until` lands on X, not on X − 1. While it runs, the template's `now()` reads the frozen clock,
+    not X.
 - **Heavy runs** (the full suite, the mutation battery) go under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`.
   Give them a Bash timeout of 600000 ms, or run them in the background.
 - **Plan calls** (not in the spec; the reviewer and Joachim see them in the report):
   1. **RF1:** a bedroom sensor reading `unavailable`/`unknown` counts in t_B as an on-edge at its `last_changed`.
      That fails towards locked: living reports from before it stop counting. The spec's "unavailable gives no
      evidence" (D81) is about R6's motion test, which this plan keeps.
-  2. **R6 tolerance:** "departure confirmed" uses `now + 1 s ≥ t_d + D`. The `for` timer and the template's `now()`
-     can differ by under a second, and the tolerance can bring a lock forward by at most 1 s.
+  2. **R6 tolerance:** "departure confirmed" uses `now + 1 s ≥ t_d + D`. The `for` timer runs on the loop's
+     monotonic clock, so it can fire up to a little under a second before the template's wall-clock `now()` reaches
+     t_d + D. Without the tolerance, R6 would then wait for the next tick (up to 5 min). With it, a lock comes at
+     most 1 s early.
+     - Pinned by T91b (review m4), which fires the 14:06:00 `departure` timer with the clock frozen at 14:05:59.6.
+     - The mutation "drop the 1 s tolerance" must fail it.
   3. **P2:** a re-report counts only when `last_reported − last_changed ≥ 5 s` (the Shelly's blind time). This was the
      reviewer's minor in a3f0007 and is carried here.
   4. **The reload test forces a config change.** A reload re-creates only automations whose config changed, so the
      harness reload changes the instance's `description`. The previous deploy scripts relied on the same fact. K24's
      premise ("every automation reloads") therefore holds only for a changed instance, such as a UI save of this
-     automation or a deploy. The tests pin the changed case.
+     automation or a deploy. The tests pin the changed case. The plan reviewer agrees, and adds that saving
+     *another* automation in the UI does not touch this one, so K24's premise errs in the safe direction.
+  5. **B26 reads no `last_reported`** (review m1). This deviates from spec §8, which says B26 reads `last_reported`
+     "where the recorder keeps it, else W-6's journal".
+     - The recorder does store `last_reported_ts` per state row, but HA's history API never returns it
+       (`include_last_reported=False`). So `fetch.py`, which reads the REST API, cannot see re-reports.
+     - B26 (a) and (d) are therefore blind to them: a settle after a false bedroom onset while a stuck living sensor
+       reports (K21) does not show.
+     - The way to close the gap without building it now is a read-only query of `states.last_reported_ts` in the
+       recorder on the Pi (`sudo docker exec … sqlite3 file:/config/home-assistant_v2.db?mode=ro`), or W-6's
+       journal. Task 13 uses one of them for each (a) or (d) candidate, and reports any case it could not check as
+       not verified.
 - **K24 as corrected by P3** (a3f0007): a reload loses the `departure` `for` timer and clamps *t_d* to
   reload + 120 s. A pending departure lock therefore moves to the first tick at or after reload + 120 s + D (up to
-  about 2 min + D + 5 min later; T115). A departure R6 had cancelled is judged afresh from the new *t_d*: someone
+  about 2 min + D + 5 min later; T115: a reload at 14:04 moves the 14:06 lock to the 14:15 tick). A departure R6 had cancelled is judged afresh from the new *t_d*: someone
   untracked who has been still since before the reload is locked by R6 (T116, the safe direction).
 - **W-6 addendum:** W-6's 48 h driver log ends 2026-11-19T12:14Z. If its addendum contradicts S9 or V27 (a Shelly
   idle without a detection), stop before Task 12 (deploy) and report to the orchestrator: D73 and D81 rest on S9.
@@ -134,12 +164,13 @@ the task that owns the code:
 | `automation/cabin_auto_lock.yaml` | inputs and descriptions (2); H moves (3); lazy activity, t_B, label activity (4); R6 (5); *A* = V, cap, label departure clause (6); blueprint description (7) | 2–7 |
 | `tests/test_14_rooms.py` | T80, T80b, T81–T86, T84b–d, T89, T90a–d, RF3 | 3 |
 | `tests/test_15_activity.py` | T87, T87b–d, T88, T88b–f, RF1, RF2 | 4 |
-| `tests/test_16_departure.py` | T91, T92, T93b, T93c, T94, T95, T96, T96b, T97–T101, T103–T106, T108–T110, T113, T115, RF5 | 5 |
-| `tests/test_17_departure_bound.py` | T93, T95 label, T102, T107, T111, T112, T114, T116, RF4 | 6 |
+| `tests/test_16_departure.py` | T91, T91b, T92, T93b, T93c, T94, T95, T96, T96b, T97–T101, T103–T106, T108–T110, T113, T115, RF5 | 5 |
+| `tests/test_17_departure_bound.py` | T93, T95 label, T96c, T102, T107, T111, T112, T114, T116, RF4 | 6 |
 | `tests/test_18_room_interface.py` | T117 (inputs), T118 (README and description) | 2, 7 |
 | `tests/test_02_timer.py`, `test_05_settle.py`, `test_08_label.py`, `test_12_window_failures.py` | re-anchored (D76, D77, D78) | 3, 4 |
 | `README.md` | the rooms-and-departures paragraph, the input table | 7 |
-| `scripts/mutation_check.py` | 48 new mutations, 2 re-anchored | 8 |
+| `scripts/mutation_check.py` | `--only` (1); named killers, 50 new mutations, 2 re-anchored (8) | 1, 8 |
+| `tests/test_32_mutation_check.py` | new: the runner's verdict rules | 8 |
 | `scripts/cabin_field/fetch.py` | HTTPS base; `presence` kind (on-site flag only) | 9 |
 | `scripts/cabin_field/occupancy.py` | new: B26 metrics (a)–(e) | 9 |
 | `tests/test_31_cabin_field_occupancy.py` | new: the field tool on synthetic data | 9 |
@@ -169,10 +200,11 @@ the task that owns the code:
 source. The bump goes first so that the existing suite is proved on it before any new test.
 
 **Files:**
-- Modify: `pyproject.toml`, `uv.lock`
+- Modify: `pyproject.toml`, `uv.lock`, `scripts/mutation_check.py` (the `--only` filter, Step 5)
 - Test: `tests/test_00_harness.py`
 
-**Interfaces:** Produces: the environment every later task runs in.
+**Interfaces:** Produces: the environment every later task runs in, and `mutation_check.py --only NAME`, which Task 8
+keeps.
 
 - [ ] **Step 1: Write the failing test** (append to `tests/test_00_harness.py`):
 
@@ -196,15 +228,36 @@ def test_harness_runs_the_cabins_ha_version() -> None:
   - `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run pytest -q`. Expected: `394 passed`.
   - `uv run ruff check .`: clean.
 
-  If anything else fails, stop and report the failures verbatim; do not touch the blueprint in this task. A failure
-  that comes from the plugin's helpers on the overridden HA, rather than from blueprint behaviour, is a harness
-  finding for the orchestrator. The fallback is to pin 2026.10.4 (plugin 0.13.375 without the override), but that
-  departs from D14 and needs his decision.
-- [ ] **Step 5: Commit.**
+  If anything else fails, stop and report the failures verbatim; do not touch the blueprint in this task.
+
+  **Contingency (red on 2026.11.1):** if the failures come from the plugin's helpers on the overridden HA, rather
+  than from blueprint behaviour, stop. The orchestrator then asks Joachim to pick one:
+  1. **(Recommended)** Fall back to 2026.10.4 (plugin 0.13.375 without the override) and go on. Note it in the
+     branch report, and move to 2026.11.x when the plugin releases support for it. Every HA feature the new rules
+     rely on reads the same in 2026.8.3 and 2026.11.1 (review, Task 1 section).
+  2. Wait for a plugin release that supports 2026.11.x before building.
+  3. Keep today's 2026.8.3.
+
+  Do not start Task 2 before his answer. On option 1, Step 1's test asserts `2026.10.4`.
+- [ ] **Step 5: Show that the override keeps the harness sharp** (review m5). A green suite proves that nothing
+  broke loudly. Timer-driven mutants must still die. Add a `--only NAME` filter to `scripts/mutation_check.py`:
+  `argparse`, with `--only` taking the action `append`. When it is given, `main()` runs only the entries whose name
+  is in the list, and errors if a name matches none. Then run:
 
 ```bash
-git add pyproject.toml uv.lock tests/test_00_harness.py
-git commit -m "test(harness): pin HA 2026.11.1 (plugin 0.13.375 + override), the cabin's version (W-5 D88)"
+flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_check.py \
+  --only "drop the now >= H check" \
+  --only "replace max with assignment in R0" \
+  --only "renew or repair after the cabin settled"
+```
+
+  Expected: three `killed` lines and `all 3 mutations killed`. A `SURVIVED` line here means the overridden HA no
+  longer fires a timer the tests rely on. Stop and report it, as under the contingency.
+- [ ] **Step 6: Commit.**
+
+```bash
+git add pyproject.toml uv.lock tests/test_00_harness.py scripts/mutation_check.py
+git commit -m "test(harness): pin HA 2026.11.1 (plugin 0.13.375 + override), the cabin's version; mutation --only (W-5 D88)"
 ```
 
 ---
@@ -257,12 +310,14 @@ This task changes no behaviour.
 async def test_report_moves_last_reported_only_and_fires_no_trigger(hass, fake: FakeTTLock, policy, clock) -> None:
     await policy()
     await put(hass, KITCHEN, "on")
-    before, h = hass.states.get(KITCHEN), helper_ts(hass)
+    # HA updates the State object in place on a same-state write (core.py, review I1): keep the values, not the object
+    s = hass.states.get(KITCHEN)
+    lc0, lr0, h = s.last_changed, s.last_reported, helper_ts(hass)
     await clock(30, step=30)
     await report(hass, KITCHEN)
     after = hass.states.get(KITCHEN)
-    assert after.last_changed == before.last_changed
-    assert (after.last_reported - before.last_reported).total_seconds() == pytest.approx(30, abs=0.01)
+    assert after.last_changed == lc0
+    assert (after.last_reported - lr0).total_seconds() == pytest.approx(30, abs=0.01)
     assert helper_ts(hass) == h                           # no trigger, so no push
 
 
@@ -1041,8 +1096,11 @@ git commit -m "feat(cabin-auto-lock): lazy living activity from last_reported, t
 """W-5 R6 (D79–D85): once nobody tracked has been present for D, lock (vacant) unless something moved or unlocked
 since the departure. Values: HYTTA, Joachim home and Lukas not_home unless a test says otherwise."""
 
+import asyncio
+from datetime import datetime, timezone
+
 import pytest
-from pytest_homeassistant_custom_component.common import async_capture_events
+from pytest_homeassistant_custom_component.common import async_capture_events, async_fire_time_changed_exact
 
 from .conftest import (BEDROOM, HYTTA, JOACHIM, KITCHEN, LIVING, LUKAS, STATE, VACATE, arrive, at, helper_ts, hm,
                        open_data, put, reload_automation, report, restore_fresh)
@@ -1073,6 +1131,20 @@ async def test_t91_the_last_phone_leaves_and_r6_locks_d_later(hass, fake: FakeTT
     assert fake.calls == VACATE
     assert helper_ts(hass) == pytest.approx(hm(14, 6, 0), abs=1)
     assert hass.states.get(STATE).state == "vacant"
+
+
+async def test_t91b_a_departure_timer_that_fires_early_still_locks(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """Plan call 2 (review m4): the for-timer runs on the loop's monotonic clock; when it fires while the wall clock
+    still reads 14:05:59.6, the 1 s tolerance lets R6 lock instead of waiting for the 14:10 tick."""
+    await scene(hass, fake, freezer, policy, until)
+    await until(14, 1, 0); await put(hass, JOACHIM, "not_home")
+    await until(14, 5, 59)
+    early = datetime.fromtimestamp(hm(14, 5, 59) + 0.6, tz=timezone.utc)
+    freezer.move_to(early)                                        # now() reads 14:05:59.6 inside the run
+    async_fire_time_changed_exact(hass, datetime.fromtimestamp(hm(14, 6, 0), tz=timezone.utc))   # fires the 14:06:00 timer
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert fake.calls == VACATE
 
 
 async def test_t92_a_flip_shorter_than_d_never_locks(hass, fake: FakeTTLock, policy, freezer, until) -> None:
@@ -1322,13 +1394,17 @@ async def test_t113b_d_0_a_one_minute_flip_also_locks(hass, fake: FakeTTLock, po
 
 
 async def test_t115_a_reload_defers_a_pending_departure_lock(hass, fake: FakeTTLock, policy, freezer, until) -> None:
-    """P3: the reload loses the for-timer and clamps t_d to reload + 120 s = 14:05; R6 at the first tick ≥ 14:10."""
+    """P3: the reload loses the for-timer and clamps t_d to reload + 120 s = 14:06; R6 at the first tick ≥ 14:11, the
+    14:15 tick. Without the clamp (t_d 14:01) it would lock at the 14:10 tick (review I2: a reload at 14:03 could not
+    tell the two apart)."""
     await scene(hass, fake, freezer, policy, until)
     await until(14, 1, 0); await put(hass, JOACHIM, "not_home")
-    await until(14, 3, 0); await reload_automation(hass)
-    await until(14, 9, 59)
-    assert no_lock(fake)
+    await until(14, 4, 0); await reload_automation(hass)
     await until(14, 10, 0)
+    assert no_lock(fake)
+    await until(14, 14, 59)
+    assert no_lock(fake)
+    await until(14, 15, 0)
     assert fake.calls == VACATE
 
 
@@ -1343,8 +1419,8 @@ async def test_rf5_a_tracked_arrival_inside_d_cancels_r6(hass, fake: FakeTTLock,
 ```
 
 - [ ] **Step 2: Run them.** `uv run pytest tests/test_16_departure.py -q`.
-  Expected **FAIL**: every test that asserts a lock at a departure, namely T91, T94, T95, T98, T99, T101, T104,
-  T106, T108, T109, T113, T113b and T115.
+  Expected **FAIL**: every test that asserts a lock at a departure, namely T91, T91b, T94, T95, T98, T99, T101,
+  T104, T106, T108, T109, T113, T113b and T115.
 
   Expected **PASS** already, because no R6 exists to cancel: T92, T93b, T93c, T96, T96b, T97, T100, T101b, T103,
   T104b, T105, T110 and RF5. Task 8's mutations prove them.
@@ -1590,6 +1666,18 @@ async def test_t116_a_reload_judges_a_cancelled_departure_afresh(hass, fake: Fak
     assert fake.calls == VACATE
 
 
+async def test_t96c_a_cancelling_unlock_still_caps_h(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """Spec T96's "the cap applies" (review m3): the 14:03 passcode unlock cancels R6, and H is capped at 14:51."""
+    await scene(hass, fake, freezer, policy, until)
+    await until(14, 1, 0); await put(hass, JOACHIM, "not_home")
+    await until(14, 3, 0)
+    fake.unlocked_by("unlock by passcode", "Lukas")               # H stays 15:50 (U ends 14:48)
+    await hass.async_block_till_done()
+    await until(14, 6, 0)
+    assert fake.calls_of("lock.lock") == []
+    assert helper_ts(hass) == hm(14, 51, 0)
+
+
 async def test_rf4_a_vanished_tracker_bounds_the_door_by_v(hass, fake: FakeTTLock, policy, freezer, until) -> None:
     """Review Focus 4: a removed person entity counts as not present. t_d does not move, so the living motion at 13:50
     counts as motion since; R6 is cancelled and the cap bounds the door to V."""
@@ -1604,7 +1692,7 @@ async def test_rf4_a_vanished_tracker_bounds_the_door_by_v(hass, fake: FakeTTLoc
 
 - [ ] **Step 2: Run them.** `uv run pytest tests/test_17_departure_bound.py -q`.
   - Expected **FAIL**:
-    - T93, T102, T111, T112, T116 and RF4: there is no cap;
+    - T93, T96c, T102, T111, T112, T116 and RF4: there is no cap;
     - T95 label: it reads `occupied` from the 10:40 reports while *A* = M.
   - Expected **PASS** already: T107 and T114. Task 8's mutations prove them.
 - [ ] **Step 3: Implement.**
@@ -1712,160 +1800,382 @@ git commit -m "docs(cabin-auto-lock): README and description — rooms, departur
 
 ---
 
-### Task 8: The mutation battery (spec §7; his rule: a test that fails when the code breaks is the evidence)
+### Task 8: The mutation battery, each mutation killed by a named test (spec §7; review I2)
 
-**Files:** Modify: `scripts/mutation_check.py`
+**Why:** his rule. A test that passes is not evidence; a test that fails when the code breaks is. Today's runner runs
+the whole suite with `-x`, sends the output to `DEVNULL`, and counts any red run as a kill. So it cannot show which
+test killed a mutation, and a fixture error or an unrelated failure would pass for a kill. Two of the first plan's
+named killers were wrong (review I2):
+- HA does not validate blueprint input values against their selectors (`BlueprintInputs.validate()` checks only for
+  missing inputs; read in the installed HA's `components/blueprint/models.py`). So `min: 0` → `min: 1` is killed by
+  T117, not by T113.
+- T115's reload at 14:03 locked at 14:10 with or without the clamp. It now reloads at 14:04 (Task 5).
 
-- [ ] **Step 1: Re-anchor the two mutations that D77 and D78 replaced**, in place in `MUTATIONS`:
+**Files:**
+- Modify: `scripts/mutation_check.py`
+- Test: `tests/test_32_mutation_check.py` (new)
+
+**Interfaces:**
+- Consumes: `--only` from Task 1.
+- Produces:
+  - `MUTATIONS` entries `(name, anchor, replacement)` (the 52 existing ones that name no killer) or
+    `(name, anchor, replacement, killers)`, where `killers` is a tuple of pytest node ids;
+  - `outcome(output: str) -> tuple[list[str], list[str]]`;
+  - `judge(name: str, killers: list[str], rc: int | None, output: str) -> tuple[str, bool]`.
+
+- [ ] **Step 1: Write the failing test** in the new `tests/test_32_mutation_check.py`:
 
 ```python
-    ("count resting sensors as activity",                                  # killed by T87d
+"""scripts/mutation_check.py: only a FAILED test is a kill, and with named killers only a named one (review I2)."""
+
+import importlib.util
+import pathlib
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("mutation_check", REPO / "scripts" / "mutation_check.py")
+mc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(mc)
+
+SAMPLE = ("..F.F.E\n=========================== short test summary info ============================\n"
+          "FAILED tests/test_16_departure.py::test_t91_x - assert [] == [('lock.lock', {})]\n"
+          "FAILED tests/test_18_room_interface.py::test_t117_delays[departure_delay-5-0-60] - assert (1, 60) == (0, 60)\n"
+          "ERROR tests/test_14_rooms.py::test_t80_y - AssertionError\n2 failed, 1 error in 3.21s\n")
+
+
+def test_outcome_reads_pytests_short_summary() -> None:
+    assert mc.outcome(SAMPLE) == (
+        ["tests/test_16_departure.py::test_t91_x",
+         "tests/test_18_room_interface.py::test_t117_delays[departure_delay-5-0-60]"],
+        ["tests/test_14_rooms.py::test_t80_y"])
+
+
+def test_a_named_killer_that_only_errors_is_not_a_kill() -> None:
+    assert mc.judge("m", ["tests/test_14_rooms.py::test_t80_y"], 1, SAMPLE) == (
+        "ERRORED   m: tests/test_14_rooms.py::test_t80_y", False)
+
+
+def test_a_parametrized_named_killer_counts() -> None:
+    verdict, kill = mc.judge("m", ["tests/test_18_room_interface.py::test_t117_delays"], 1, SAMPLE)
+    assert kill
+    assert verdict == "killed    m by tests/test_18_room_interface.py::test_t117_delays[departure_delay-5-0-60]"
+
+
+def test_without_named_killers_the_first_failed_test_is_named() -> None:
+    assert mc.judge("m", [], 1, SAMPLE)[0].startswith("killed    m by tests/test_16_departure.py::test_t91_x")
+
+
+def test_a_green_run_survives_and_a_timeout_is_no_kill() -> None:
+    assert mc.judge("m", ["tests/a.py::test_b"], 0, "1 passed") == ("SURVIVED  m (named: tests/a.py::test_b)", False)
+    assert mc.judge("m", [], None, "") == ("TIMEOUT   m", False)
+```
+
+- [ ] **Step 2: Run it.** `uv run pytest tests/test_32_mutation_check.py -q`. Expected: FAIL (`AttributeError: module
+  'mutation_check' has no attribute 'outcome'`).
+- [ ] **Step 3: Rewrite the runner** (keep `--only`, the repo copy and the anchor check):
+
+```python
+SUMMARY = re.compile(r"^(FAILED|ERROR) (\S+)", re.M)
+
+
+def outcome(output: str) -> tuple[list[str], list[str]]:
+    """The node ids pytest's short summary (-rfE) lists as FAILED and as ERROR."""
+    rows = SUMMARY.findall(output)
+    return [t for kind, t in rows if kind == "FAILED"], [t for kind, t in rows if kind == "ERROR"]
+
+
+def run_tests(repo_copy: pathlib.Path, killers: list[str]) -> tuple[int | None, str]:
+    """pytest on the named killers, or on the whole suite with -x when none is named; None after 30 minutes."""
+    args = [sys.executable, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", *(killers or ["-x", "tests"])]
+    try:
+        done = subprocess.run(args, cwd=repo_copy, capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        return None, ""
+    return done.returncode, done.stdout + done.stderr
+
+
+def judge(name: str, killers: list[str], rc: int | None, output: str) -> tuple[str, bool]:
+    """The printed verdict, and whether it is a kill: only a FAILED test counts, and with named killers only a named one."""
+    if rc is None:
+        return f"TIMEOUT   {name}", False
+    failed, errored = outcome(output)
+    hits = [t for t in failed if not killers or any(t == k or t.startswith(k + "[") for k in killers)]
+    if hits:
+        return f"killed    {name} by {', '.join(hits if killers else hits[:1])}", True
+    if rc == 0:
+        return f"SURVIVED  {name}" + (f" (named: {', '.join(killers)})" if killers else ""), False
+    return f"ERRORED   {name}: {', '.join(errored) or f'no FAILED test (exit {rc})'}", False
+```
+
+  `main()`:
+  - Each entry unpacks as `name, anchor, replacement, *rest`, with `killers = list(rest[0]) if rest else []`.
+  - **Baseline first:** run the union of all named killers on the unmutated copy. If it is not green, print
+    `BASELINE RED` and the output's last 40 lines, and return 1: a kill is meaningless when the killer is already
+    red.
+  - Then, per mutation:
+    - print `ANCHOR …` if the anchor is missing;
+    - else write the mutant, `rc, out = run_tests(copy, killers)`, and print `judge(...)[0]`;
+    - every non-kill is a problem.
+  - Restore the blueprint after each mutation.
+  - End with `all N mutations killed`, or with the problem lines and return 1.
+
+- [ ] **Step 4: Name the killers of the two re-anchored mutations**, in place in `MUTATIONS`:
+
+```python
+    ("count resting sensors as activity",
      "{%- for s in expand(motion_sensors) -%}\n      {%- set rep",
-     "{%- for s in expand(motion_sensors + resting_sensors) -%}\n      {%- set rep"),
-    ("push the timer on moves outside the site too",                       # killed by test_t5_moves_entirely_outside…
+     "{%- for s in expand(motion_sensors + resting_sensors) -%}\n      {%- set rep",
+     ("tests/test_15_activity.py::test_t87d_a_bedroom_re_report_is_not_activity",)),
+    ("push the timer on moves outside the site too",
      "{{ on_site.after and not on_site.before and on_site.away_s >= departure_delay * 60 }}",
-     "{{ trigger.id == 'activity_presence' and on_site.away_s >= departure_delay * 60 }}"),
+     "{{ trigger.id == 'activity_presence' and on_site.away_s >= departure_delay * 60 }}",
+     ("tests/test_02_timer.py::test_t5_moves_entirely_outside_the_site_never_push",)),
 ```
 
   "require the home state for a presence push (ignore nested zones)" keeps its anchor (`'zone.home' in (trigger.`),
-  which is now in `arrival_push`. The re-anchored nested-zone arrival test kills it.
-- [ ] **Step 2: Append the W-5 block** (48 entries; each comment names the test that must kill it):
+  which is now in `arrival_push`. It names no killer, so the whole suite runs; the re-anchored nested-zone arrival
+  test should be the one printed.
+- [ ] **Step 5: Append the W-5 block** (50 entries). It has 48 rows from the spec plus the plan's RF1 and T88f
+  guards, with I2's two corrections:
+  - "departure_delay 0 rejected by the selector" is now killed by T117;
+  - two entries are new: "treated as at least 1" (T113, behavioural) and "drop the 1 s tolerance" (T91b, review m4).
 
 ```python
-    # ---- W-5 rooms and departures (2026-11-17 spec §7) ----
-    ("living sensors push by R instead of A",                               # T80
-     "bed_veto) -%}{{ awake_minutes }}", "bed_veto) -%}{{ resting_delay }}"),
-    ("the bedroom on-edge pushes with max instead of min",                  # T82, T83
+    # ---- W-5 rooms and departures (2026-11-17 spec §7); the fourth field names the test(s) that must fail ----
+    ("living sensors push by R instead of A",
+     "bed_veto) -%}{{ awake_minutes }}",
+     "bed_veto) -%}{{ resting_delay }}",
+     ("tests/test_14_rooms.py::test_t80_awake_after_kitchen_motion_keeps_the_door_free_for_m",)),
+    ("the bedroom on-edge pushes with max instead of min",
      "pull_ts < (state_attr(vacancy_helper, 'timestamp') | float(0))",
-     "pull_ts > (state_attr(vacancy_helper, 'timestamp') | float(0))"),
-    ("drop the bedroom shortening",                                         # T81
+     "pull_ts > (state_attr(vacancy_helper, 'timestamp') | float(0))",
+     ("tests/test_14_rooms.py::test_t82_a_restless_night_never_extends_h", "tests/test_14_rooms.py::test_t83_the_bedroom_never_moves_an_earlier_h_later",)),
+    ("drop the bedroom shortening",
      "\"{{ trigger.id == 'resting_motion' and event_is_fresh",
-     "\"{{ false and trigger.id == 'resting_motion' and event_is_fresh"),
-    ("the bedroom shortening also on off-edges",                            # T84b
+     "\"{{ false and trigger.id == 'resting_motion' and event_is_fresh",
+     ("tests/test_14_rooms.py::test_t81_the_first_bedroom_motion_brings_the_settle_to_now_plus_r",)),
+    ("the bedroom shortening also on off-edges",
      "    entity_id: !input resting_sensors\n    from: \"off\"\n    to: \"on\"\n",
-     "    entity_id: !input resting_sensors\n    from: [\"on\", \"off\"]\n    to: [\"on\", \"off\"]\n"),
-    ("drop the off-edge veto",                                              # T84
-     "'activity_motion' and not (trigger.to_state.state == 'off' and bed_veto) -%}", "'activity_motion' -%}"),
-    ("the veto counts any bedroom change",                                  # T84d
+     "    entity_id: !input resting_sensors\n    from: [\"on\", \"off\"]\n    to: [\"on\", \"off\"]\n",
+     ("tests/test_14_rooms.py::test_t84b_a_bedroom_off_edge_does_nothing",)),
+    ("drop the off-edge veto",
+     "'activity_motion' and not (trigger.to_state.state == 'off' and bed_veto) -%}",
+     "'activity_motion' -%}",
+     ("tests/test_14_rooms.py::test_t84_the_kitchen_tail_after_the_bedroom_onset_is_vetoed",)),
+    ("the veto counts any bedroom change",
      "{%- if s.state == 'on' and now_ts - as_timestamp(s.last_changed) < 45 -%}",
-     "{%- if now_ts - as_timestamp(s.last_changed) < 45 -%}"),
-    ("veto window 0 s",                                                     # T84
-     "as_timestamp(s.last_changed) < 45 -%}", "as_timestamp(s.last_changed) < 0 -%}"),
-    ("veto window unbounded",                                               # T85
-     "and now_ts - as_timestamp(s.last_changed) < 45 -%}", " -%}"),
-    ("the off-edge requires recent reports (the first draft's D73)",        # T86, T84c
+     "{%- if now_ts - as_timestamp(s.last_changed) < 45 -%}",
+     ("tests/test_14_rooms.py::test_t84d_the_veto_needs_a_bedroom_on_edge_not_its_idle",)),
+    ("veto window 0 s",
+     "as_timestamp(s.last_changed) < 45 -%}",
+     "as_timestamp(s.last_changed) < 0 -%}",
+     ("tests/test_14_rooms.py::test_t84_the_kitchen_tail_after_the_bedroom_onset_is_vetoed",)),
+    ("veto window unbounded",
+     "and now_ts - as_timestamp(s.last_changed) < 45 -%}",
+     " -%}",
+     ("tests/test_14_rooms.py::test_t85_an_old_bedroom_on_edge_does_not_veto",)),
+    ("the off-edge requires recent reports (the first draft's D73)",
      "not (trigger.to_state.state == 'off' and bed_veto)",
-     "not (trigger.to_state.state == 'off' and (now_ts - as_timestamp(trigger.from_state.last_reported)) > 35)"),
-    ("drop the lazy activity",                                              # T87
-     "{%- set ns.on = true -%}", "{%- set ns.on = false -%}"),
-    ("activity ignores t_B + b",                                            # T87b
-     " and rep > t_bed + 45", ""),
-    ("activity measured from last_changed",                                 # T88b
-     "now_ts - rep < awake_minutes * 60", "now_ts - as_timestamp(s.last_changed) < awake_minutes * 60"),
-    ("an M cap on activity",                                                # T88
+     "not (trigger.to_state.state == 'off' and (now_ts - as_timestamp(trigger.from_state.last_reported)) > 35)",
+     ("tests/test_14_rooms.py::test_t86_an_off_edge_after_a_lost_idle_pushes", "tests/test_14_rooms.py::test_t84c_an_idle_after_a_long_silence_is_motion",)),
+    ("drop the lazy activity",
+     "{%- set ns.on = true -%}",
+     "{%- set ns.on = false -%}",
+     ("tests/test_15_activity.py::test_t87_the_11_17_morning_no_lock_while_he_is_up",)),
+    ("activity ignores t_B + b",
+     " and rep > t_bed + 45",
+     "",
+     ("tests/test_15_activity.py::test_t87b_a_report_before_bedtime_is_not_activity",)),
+    ("activity measured from last_changed",
+     "now_ts - rep < awake_minutes * 60",
+     "now_ts - as_timestamp(s.last_changed) < awake_minutes * 60",
+     ("tests/test_15_activity.py::test_t88b_activity_runs_a_from_the_last_report",)),
+    ("an M cap on activity",
      "now_ts - rep < awake_minutes * 60 -%}",
-     "now_ts - rep < awake_minutes * 60 and now_ts - as_timestamp(s.last_changed) < motion_delay * 60 -%}"),
-    ("activity drops the re-report test (a restored on counts)",            # T88c
-     "rep - as_timestamp(s.last_changed) >= 5 and ", ""),
-    ("activity counts a re-report within 5 s (P2)",                         # T88f
-     "rep - as_timestamp(s.last_changed) >= 5", "rep - as_timestamp(s.last_changed) > 0"),
-    ("activity clamps reports to the load time + 120 s (revision 2)",       # T88e
-     " and rep > t_bed + 45", " and rep > t_bed + 45 and rep > load_ts + 120"),
-    ("t_B uses the bedroom's off-edge",                                     # T87c
-     "as_timestamp(s.last_changed) - 60] | max -%}", "as_timestamp(s.last_changed)] | max -%}"),
-    ("t_B ignores an unavailable bedroom sensor",                           # RF1
+     "now_ts - rep < awake_minutes * 60 and now_ts - as_timestamp(s.last_changed) < motion_delay * 60 -%}",
+     ("tests/test_15_activity.py::test_t88_continuous_activity_longer_than_m_never_settles",)),
+    ("activity drops the re-report test (a restored on counts)",
+     "rep - as_timestamp(s.last_changed) >= 5 and ",
+     "",
+     ("tests/test_15_activity.py::test_t88c_a_restored_on_is_not_activity",)),
+    ("activity counts a re-report within 5 s (P2)",
+     "rep - as_timestamp(s.last_changed) >= 5",
+     "rep - as_timestamp(s.last_changed) > 0",
+     ("tests/test_15_activity.py::test_t88f_a_start_up_double_write_within_5_s_is_not_activity",)),
+    ("activity clamps reports to the load time + 120 s (revision 2)",
+     " and rep > t_bed + 45",
+     " and rep > t_bed + 45 and rep > load_ts + 120",
+     ("tests/test_15_activity.py::test_t88e_a_reload_keeps_earlier_reports",)),
+    ("t_B uses the bedroom's off-edge",
+     "as_timestamp(s.last_changed) - 60] | max -%}",
+     "as_timestamp(s.last_changed)] | max -%}",
+     ("tests/test_15_activity.py::test_t87c_getting_up_under_a_stuck_living_sensor",)),
+    ("t_B ignores an unavailable bedroom sensor",
      "      {%- else -%}\n        {%- set ns.t = [ns.t, as_timestamp(s.last_changed)] | max -%}",
-     "      {%- elif s.state == 'on' -%}\n        {%- set ns.t = [ns.t, as_timestamp(s.last_changed)] | max -%}"),
-    ("the label ignores a confirmed, clear departure",                      # T95 label
-     "{%- if departure_confirmed and departure_clear -%}vacant", "{%- if false -%}vacant"),
-    ("A = V as soon as nobody is present",                                  # T114
+     "      {%- elif s.state == 'on' -%}\n        {%- set ns.t = [ns.t, as_timestamp(s.last_changed)] | max -%}",
+     ("tests/test_15_activity.py::test_rf1_an_unavailable_bedroom_sensor_still_marks_bedtime",)),
+    ("the label ignores a confirmed, clear departure",
+     "{%- if departure_confirmed and departure_clear -%}vacant",
+     "{%- if false -%}vacant",
+     ("tests/test_17_departure_bound.py::test_t95_label_vacant_after_the_departure_lock",)),
+    ("A = V as soon as nobody is present",
      "awake_minutes: \"{{ vacancy_delay if departure_confirmed else motion_delay }}\"",
-     "awake_minutes: \"{{ vacancy_delay if not persons_present else motion_delay }}\""),
-    ("the label ignores activity",                                          # T88d
-     "{%- elif now().timestamp() < h or activity_on -%}occupied", "{%- elif now().timestamp() < h -%}occupied"),
-    ("the unlock pushes by M",                                              # T89
+     "awake_minutes: \"{{ vacancy_delay if not persons_present else motion_delay }}\"",
+     ("tests/test_17_departure_bound.py::test_t114_a_flip_with_motion_inside_keeps_m",)),
+    ("the label ignores activity",
+     "{%- elif now().timestamp() < h or activity_on -%}occupied",
+     "{%- elif now().timestamp() < h -%}occupied",
+     ("tests/test_15_activity.py::test_t88d_the_label_reads_occupied_while_a_living_sensor_is_active",)),
+    ("the unlock pushes by M",
      "{%- elif occupy_requested and operator_trusted -%}{{ unlock_delay }}",
-     "{%- elif occupy_requested and operator_trusted -%}{{ motion_delay }}"),
-    ("on-site zone moves push P again",                                     # T90a
-     "{{ on_site.after and not on_site.before and on_site.away_s", "{{ on_site.after and on_site.away_s"),
-    ("departures push P again",                                             # T90b
-     "{{ on_site.after and not on_site.before and on_site.away_s", "{{ on_site.after != on_site.before and on_site.away_s"),
-    ("arrivals do not push",                                                # T90c
-     "{{ on_site.after and not on_site.before and on_site.away_s >= departure_delay * 60 }}", "{{ false }}"),
-    ("a return within D pushes",                                            # T90d
-     " and on_site.away_s >= departure_delay * 60 }}", " }}"),
-    ("R6 ignores presence",                                                 # T97
-     "presence_entities | count > 0 and not persons_present and", "presence_entities | count > 0 and"),
-    ("R6 ignores D",                                                        # T92
-     "and now_ts + 1 >= t_depart + departure_delay * 60", ""),
-    ("motion since drops the on-after-t_d clause",                          # T93b
-     "{%- if s.state == 'on' and lc > t_depart -%}{%- set ns.hit = true -%}{%- endif -%}", ""),
-    ("motion since drops the on/off-after-t_d+c clause",                    # T93
-     "{%- if s.state in ['on', 'off'] and lc > t_depart + 120 -%}{%- set ns.hit = true -%}{%- endif -%}", ""),
-    ("motion since drops c",                                                # T94
-     "and lc > t_depart + 120 -%}", "and lc > t_depart -%}"),
-    ("motion since counts any on sensor",                                   # T95
-     "{%- if s.state == 'on' and lc > t_depart -%}", "{%- if s.state == 'on' -%}"),
-    ("motion since ignores re-reports",                                     # T93c
-     "{%- if s.state == 'on' and as_timestamp(s.last_reported) > t_depart + 120 -%}", "{%- if false -%}"),
-    ("drop D82 clause (a), the trigger sensor",                             # T96
-     "{%- if 'unlock' in v and", "{%- if false and 'unlock' in v and"),
-    ("drop D82 clause (b), the lock entity",                                # T96b
-     "{%- if s.state == 'unlocked' and t > t_depart", "{%- if false and s.state == 'unlocked' and t > t_depart"),
-    ("drop the co-revival exclusion",                                       # T106
-     " and (t - switch_changed_ts) | abs > 5 -%}", " -%}"),
-    ("unavailable persons count as present",                                # T98
+     "{%- elif occupy_requested and operator_trusted -%}{{ motion_delay }}",
+     ("tests/test_14_rooms.py::test_t89_an_unlock_pushes_by_u",)),
+    ("on-site zone moves push P again",
+     "{{ on_site.after and not on_site.before and on_site.away_s",
+     "{{ on_site.after and on_site.away_s",
+     ("tests/test_14_rooms.py::test_t90a_an_on_site_move_does_not_push",)),
+    ("departures push P again",
+     "{{ on_site.after and not on_site.before and on_site.away_s",
+     "{{ on_site.after != on_site.before and on_site.away_s",
+     ("tests/test_14_rooms.py::test_t90b_a_departure_does_not_push",)),
+    ("arrivals do not push",
+     "{{ on_site.after and not on_site.before and on_site.away_s >= departure_delay * 60 }}",
+     "{{ false }}",
+     ("tests/test_14_rooms.py::test_t90c_an_arrival_after_30_min_pushes_by_p",)),
+    ("a return within D pushes",
+     " and on_site.away_s >= departure_delay * 60 }}",
+     " }}",
+     ("tests/test_14_rooms.py::test_t90d_a_return_within_d_does_not_push",)),
+    ("R6 ignores presence",
+     "presence_entities | count > 0 and not persons_present and",
+     "presence_entities | count > 0 and",
+     ("tests/test_16_departure.py::test_t97_someone_else_tracked_present_means_no_r6", "tests/test_16_departure.py::test_rf5_a_tracked_arrival_inside_d_cancels_r6",)),
+    ("R6 ignores D",
+     "and now_ts + 1 >= t_depart + departure_delay * 60",
+     "",
+     ("tests/test_16_departure.py::test_t92_a_flip_shorter_than_d_never_locks",)),
+    ("motion since drops the on-after-t_d clause",
+     "{%- if s.state == 'on' and lc > t_depart -%}{%- set ns.hit = true -%}{%- endif -%}",
+     "",
+     ("tests/test_16_departure.py::test_t93b_a_sensor_turning_on_after_the_departure_cancels",)),
+    ("motion since drops the on/off-after-t_d+c clause",
+     "{%- if s.state in ['on', 'off'] and lc > t_depart + 120 -%}{%- set ns.hit = true -%}{%- endif -%}",
+     "",
+     ("tests/test_17_departure_bound.py::test_t93_motion_since_the_departure_cancels_and_caps_h_at_now_plus_v",)),
+    ("motion since drops c",
+     "and lc > t_depart + 120 -%}",
+     "and lc > t_depart -%}",
+     ("tests/test_16_departure.py::test_t94_the_tail_of_his_way_out_does_not_cancel",)),
+    ("motion since counts any on sensor",
+     "{%- if s.state == 'on' and lc > t_depart -%}",
+     "{%- if s.state == 'on' -%}",
+     ("tests/test_16_departure.py::test_t95_stuck_sensors_from_before_the_departure_do_not_cancel",)),
+    ("motion since ignores re-reports",
+     "{%- if s.state == 'on' and as_timestamp(s.last_reported) > t_depart + 120 -%}",
+     "{%- if false -%}",
+     ("tests/test_16_departure.py::test_t93c_a_re_report_after_t_d_plus_c_cancels",)),
+    ("drop D82 clause (a), the trigger sensor",
+     "{%- if 'unlock' in v and",
+     "{%- if false and 'unlock' in v and",
+     ("tests/test_16_departure.py::test_t96_a_webhook_only_unlock_cancels",)),
+    ("drop D82 clause (b), the lock entity",
+     "{%- if s.state == 'unlocked' and t > t_depart",
+     "{%- if false and s.state == 'unlocked' and t > t_depart",
+     ("tests/test_16_departure.py::test_t96b_a_poll_only_unlock_cancels",)),
+    ("drop the co-revival exclusion",
+     " and (t - switch_changed_ts) | abs > 5 -%}",
+     " -%}",
+     ("tests/test_16_departure.py::test_t106_a_co_revival_of_the_lock_is_not_an_unlock",)),
+    ("unavailable persons count as present",
      "{%- if s.state == 'home' or 'zone.home' in (s.attributes.in_zones | default([])) -%}",
-     "{%- if s.state in ['home', 'unavailable', 'unknown'] or 'zone.home' in (s.attributes.in_zones | default([])) -%}"),
-    ("drop the load-time clamp of t_d",                                     # T101, T115
-     "namespace(t=load_ts + 120)", "namespace(t=0)"),
-    ("ignore departure_lock",                                               # T102
+     "{%- if s.state in ['home', 'unavailable', 'unknown'] or 'zone.home' in (s.attributes.in_zones | default([])) -%}",
+     ("tests/test_16_departure.py::test_t98_an_unavailable_person_is_not_present",)),
+    ("drop the load-time clamp of t_d",
+     "namespace(t=load_ts + 120)",
+     "namespace(t=0)",
+     ("tests/test_17_departure_bound.py::test_t116_a_reload_judges_a_cancelled_departure_afresh", "tests/test_16_departure.py::test_t101_after_a_restart_r6_waits_for_load_plus_120_s_plus_d", "tests/test_16_departure.py::test_t115_a_reload_defers_a_pending_departure_lock",)),
+    ("ignore departure_lock",
      "r6_lock: \"{{ r6_trigger and departure_confirmed and departure_clear and departure_lock }}\"",
-     "r6_lock: \"{{ r6_trigger and departure_confirmed and departure_clear }}\""),
-    ("R6 runs with no presence entities",                                   # T103
-     "{{ presence_entities | count > 0 and not persons_present", "{{ not persons_present"),
-    ("R6 does not set H := now",                                            # T91
-     "value_template: \"{{ helper_ok and r6_lock and h_exec > now_ts }}\"", "value_template: \"{{ false }}\""),
-    ("R6 only on the tick",                                                 # T91
-     "trigger.id in ['departure', 'safety_net', 'lock_available']", "trigger.id in ['safety_net', 'lock_available']"),
-    ("the departure trigger without to: null",                              # T108
-     "    to: null\n", ""),
-    ("drop the cap",                                                        # T111, T93, T102
-     "value_template: \"{{ helper_ok and r6_cap and h_exec > cap_ts }}\"", "value_template: \"{{ false }}\""),
-    ("living pushes use M while nobody is tracked present",                 # T111
+     "r6_lock: \"{{ r6_trigger and departure_confirmed and departure_clear }}\"",
+     ("tests/test_17_departure_bound.py::test_t102_departure_lock_off_still_caps",)),
+    ("R6 runs with no presence entities",
+     "{{ presence_entities | count > 0 and not persons_present",
+     "{{ not persons_present",
+     ("tests/test_16_departure.py::test_t103_no_presence_entities_no_r6",)),
+    ("R6 does not set H := now",
+     "value_template: \"{{ helper_ok and r6_lock and h_exec > now_ts }}\"",
+     "value_template: \"{{ false }}\"",
+     ("tests/test_16_departure.py::test_t91_the_last_phone_leaves_and_r6_locks_d_later",)),
+    ("R6 only on the tick",
+     "trigger.id in ['departure', 'safety_net', 'lock_available']",
+     "trigger.id in ['safety_net', 'lock_available']",
+     ("tests/test_16_departure.py::test_t91_the_last_phone_leaves_and_r6_locks_d_later",)),
+    ("the departure trigger without to: null",
+     "    to: null\n",
+     "",
+     ("tests/test_16_departure.py::test_t108_gps_attribute_updates_neither_fire_nor_restart_the_departure",)),
+    ("drop the cap",
+     "value_template: \"{{ helper_ok and r6_cap and h_exec > cap_ts }}\"",
+     "value_template: \"{{ false }}\"",
+     ("tests/test_17_departure_bound.py::test_t111_an_untracked_occupant_after_the_departure", "tests/test_17_departure_bound.py::test_t93_motion_since_the_departure_cancels_and_caps_h_at_now_plus_v", "tests/test_17_departure_bound.py::test_t102_departure_lock_off_still_caps", "tests/test_17_departure_bound.py::test_t96c_a_cancelling_unlock_still_caps_h",)),
+    ("living pushes use M while nobody is tracked present",
      "awake_minutes: \"{{ vacancy_delay if departure_confirmed else motion_delay }}\"",
-     "awake_minutes: \"{{ motion_delay }}\""),
-    ("the activity window ignores presence (always M)",                     # T112
-     "now_ts - rep < awake_minutes * 60", "now_ts - rep < motion_delay * 60"),
-    ("departure_delay 0 rejected",                                          # T113
-     "              min: 0\n              max: 60\n", "              min: 1\n              max: 60\n"),
-    ("resting_recent uses R",                                               # T107
+     "awake_minutes: \"{{ motion_delay }}\"",
+     ("tests/test_17_departure_bound.py::test_t111_an_untracked_occupant_after_the_departure",)),
+    ("the activity window ignores presence (always M)",
+     "now_ts - rep < awake_minutes * 60",
+     "now_ts - rep < motion_delay * 60",
+     ("tests/test_17_departure_bound.py::test_t112_after_a_confirmed_departure_activity_lasts_v",)),
+    ("departure_delay 0 rejected by the selector",
+     "              min: 0\n              max: 60\n",
+     "              min: 1\n              max: 60\n",
+     ("tests/test_18_room_interface.py::test_t117_delays_have_the_spec_ranges_and_defaults",)),
+    ("resting_recent uses R",
      "(now() - s.last_changed).total_seconds() < motion_delay * 60) -%}",
-     "(now() - s.last_changed).total_seconds() < resting_delay * 60) -%}"),
+     "(now() - s.last_changed).total_seconds() < resting_delay * 60) -%}",
+     ("tests/test_17_departure_bound.py::test_t107_the_label_keeps_the_bedroom_window_m",)),
+    ("departure_delay treated as at least 1 (behavioural)",
+     "now_ts + 1 >= t_depart + departure_delay * 60",
+     "now_ts + 1 >= t_depart + ([departure_delay, 1] | max) * 60",
+     ("tests/test_16_departure.py::test_t113_d_0_locks_at_the_change_itself", "tests/test_16_departure.py::test_t113b_d_0_a_one_minute_flip_also_locks",)),
+    ("drop the 1 s tolerance (plan call 2)",
+     "now_ts + 1 >= t_depart",
+     "now_ts >= t_depart",
+     ("tests/test_16_departure.py::test_t91b_a_departure_timer_that_fires_early_still_locks",)),
 ]
 ```
 
   Two spec rows add no entry, because their edit is already in the list:
-  - "R6 counts only the state `home` as present" is the existing "count only the home state as present". T100 now
-    kills it too.
-  - RF5's guard is "R6 ignores presence".
-- [ ] **Step 3: Run the battery** in the background (it runs the suite once per mutation, 102 times):
+  - "R6 counts only the state `home` as present" is the existing "count only the home state as present", which names
+    no killer. T100 now kills it too.
+  - RF5's guard is "R6 ignores presence", which names both T97 and RF5.
+- [ ] **Step 6: Run the unit test, then the battery** in the background (104 mutations):
 
 ```bash
+uv run pytest tests/test_32_mutation_check.py -q
 flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_check.py > <scratchpad>/mutations.txt 2>&1
 ```
 
-  Expected: no `ANCHOR` or `SURVIVED` line, and the last line `all 102 mutations killed`.
-  - A **survivor** means a test is missing or too weak. Add or strengthen the test named in the comment: write it
-    red against the mutated copy first, then green on the real blueprint. Re-run only that mutation, by temporarily
-    filtering `MUTATIONS` by name in a scratch copy of the script. Then re-run the whole battery.
-  - An **ANCHOR** line means the implementation drifted from the plan's YAML. Fix the anchor to the implemented text
-    only when the implemented text is behaviour-equivalent. Otherwise fix the code.
-- [ ] **Step 4: Commit** the script with the battery output summary in the message.
+  Expected:
+  - the unit test passes;
+  - no `BASELINE RED`, `ANCHOR`, `SURVIVED`, `ERRORED` or `TIMEOUT` line;
+  - 52 `killed … by tests/…` lines that name their killers, plus 52 that name the first failing test of the whole
+    suite;
+  - the last line `all 104 mutations killed`.
+
+  If a problem line appears:
+  - **SURVIVED:** the named test is missing or too weak. Strengthen it: red against the mutant first (re-run with
+    `--only "<name>"`), then green on the real blueprint. Then re-run the battery.
+  - **ERRORED:** the named test errors instead of failing on its assertion, for example the fixture or teardown.
+    Find out why before counting anything.
+  - **ANCHOR:** the implementation drifted from the plan's YAML. Fix the anchor to the implemented text only when
+    the implemented text is behaviour-equivalent; otherwise fix the code.
+  - **Another test kills an unnamed entry than expected:** that is fine, and the output records it.
+- [ ] **Step 7: Commit** the script and its test. Put the battery's summary (the kill count and any line that is not
+  a kill) in the message.
 
 ```bash
-git add scripts/mutation_check.py
-git commit -m "test(cabin-auto-lock): W-5 mutation battery — 48 new, 2 re-anchored, all 102 killed"
+git add scripts/mutation_check.py tests/test_32_mutation_check.py
+git commit -m "test(cabin-auto-lock): W-5 mutation battery with named killers — 50 new, 2 re-anchored, all 104 killed"
 ```
 
 ---
@@ -2019,10 +2329,20 @@ the sensor's view, not logic. **Task 12 does not start until B19 is recorded as 
 
 ---
 
-### Task 12: Deploy to Hytta (controller; after Joachim merged the branch into `master`; B19 PASS recorded)
+### Task 12: Deploy to Hytta (controller; only on Joachim's explicit deploy go; B19 PASS recorded)
 
 **Why:** spec §8, deploy steps 1–3. Never half-complete: the same three-script shape as the amendment-2 deploy, whose
 scripts were dry-run in 20 failure scenarios.
+
+- [ ] **Step 0: Ask for his deploy go** (review I3). His merge-out is a code decision, not a go to change the door's
+  behaviour at the cabin. Through the orchestrator, send him one pick-one question carrying:
+  - the B19 evidence (Task 11);
+  - the merge commit;
+  - the instance values (M 120, V 45, U 45, R 15, D 5, P 20, departure lock on);
+  - what changes at the door: the lock 5 min after the last phone leaves, and 15 min after he goes to bed.
+
+  The options are "deploy now" and "not yet". Do nothing on the Pi, not even the preflight, until he answers "deploy
+  now".
 
 - [ ] **Step 1: Write the four scripts** to this session's scratchpad. Copy them verbatim from
   `docs/superpowers/plans/2026-10-15-cabin-auto-lock-day-window.md`, Task 7 Step 1 (`deploy_preflight.sh`,
@@ -2099,6 +2419,12 @@ print("instance inputs:", {k: inst["use_blueprint"]["input"][k] for k in sorted(
 **Setup:**
 - Temporary values for each check: a copy of `deploy_stage.sh` whose Python sets only the keys the check names. Run
   it, apply with `deploy_apply.sh` and the new stamp, and confirm the values in a trace.
+- **Every apply re-creates the automation** (review m2; plan call 4). That clamps *t_d* to apply + 120 s and blocks
+  settles for 120 s. Record each apply time, and start each check **at least 2 min after its apply**. In B22 he
+  leaves the home zone no earlier than apply + 2 min, or "within D + 1 min" fails for a harness reason.
+- **B26 (a) and (d) see no re-reports** (plan call 5). For each (a) or (d) candidate, read the sensors'
+  `last_reported_ts` around it with a read-only recorder query on the Pi, or from W-6's journal. Report any candidate
+  that neither source covers as not verified.
 - The HA side: `fetch.py history` and the automation traces. The instance keeps only 5 traces, so pull each check's
   trace (WebSocket `trace/list`, `trace/get`) within a minute.
 - Outputs go to this session's scratchpad, never into the repository.
@@ -2142,8 +2468,33 @@ and commit:
 | D92 amended decisions | 7 | README and description |
 | D93, V22 gate | 11 | B19 before Task 12 |
 | §6 interface | 2, 7 | inputs, descriptions, README; T117, T118 |
-| §7 tests and mutations | 3–8 | T80–T116, RF1–RF5; `scripts/mutation_check.py` (102) |
+| §7 tests and mutations | 3–8 | T80–T116, RF1–RF5; `scripts/mutation_check.py` (104, each new one with a named killer) |
 | §8 deploy and acceptance | 11–13 | B19–B26 |
 | a3f0007 P1, P2, P3 | 6, 4, 5–6 | T111's H 16:03:32; `>= 5` and T88c/T88f; T115, T116 and the K24 note |
 | W-6 P4 | 2, 3, 7 | T80b; the M description and README warning |
 | Q4 (D = 5) | 2, 12 | input default and the Hytta value; spec f7a2a50 |
+
+## Plan review, 2026-11-18 (slot 4, review/w5-plan 7640ca9, verdict approve with changes): finding → change
+
+I checked each finding against the code before changing anything:
+- I1: in the installed HA's `core.py`, a same-state write sets `old_state.last_reported = now` on the existing
+  object.
+- I2: `components/blueprint/models.py` `BlueprintInputs.validate()` checks only for missing inputs.
+- I2's T115 timing: traced by hand.
+- m4: the test kit's `_async_fire_time_changed` runs a timer while the template's `now()` reads the frozen clock, so
+  an early-firing `for` timer can be reproduced.
+
+All 9 findings are accepted; none is pushed back.
+
+| Finding | Verdict | Change |
+|---|---|---|
+| **I1** `test_report_…` compares a State with itself (HA mutates it in place) | accepted | Task 2: the test keeps `lc0`/`lr0` values before `report()` |
+| **I2** the battery cannot show named killers; two named killers are wrong | accepted, all four parts | Task 8 rewritten: every W-5 entry names its killer(s) as pytest node ids; the runner runs those (the whole suite with `-x` only for the 52 existing entries that name none), captures the output, counts only a FAILED test (a named one when named), checks a green baseline first, and prints `killed … by <test>`; new `tests/test_32_mutation_check.py`. "departure_delay 0 rejected by the selector" → T117. New behavioural "treated as at least 1" → T113, T113b. "drop the load-time clamp" → T116, T101, T115. T115's reload moved to 14:04 (lock at the 14:15 tick; without the clamp at 14:10). Battery 102 → 104 |
+| **I3** deploy without his explicit go | accepted | Task 12 Step 0: a pick-one deploy go through the orchestrator, with the B19 evidence, the merge commit and the instance values; nothing on the Pi before "deploy now" |
+| **m1** B26 drops the spec's `last_reported` fallback | accepted | Plan call 5 declares it (the history API omits `last_reported`); Task 13 checks each B26 (a)/(d) candidate with a read-only recorder query or W-6's journal |
+| **m2** Task 13's applies reload the automation | accepted | Task 13 setup: record each apply time; start each check ≥ 2 min after its apply |
+| **m3** T96 omits "the cap applies" | accepted | Task 6: new T96c asserts *H* = 14:51 at 14:06 after the cancelling unlock |
+| **m4** the 1 s tolerance is unpinned | accepted; pinned rather than declared, as the orchestrator asked | Task 5: new T91b fires the 14:06:00 `departure` timer with the clock at 14:05:59.6; mutation "drop the 1 s tolerance" names T91b |
+| **m5** show that the override keeps the harness sharp | accepted | Task 1 Step 5: `--only` added to the runner; three timer-driven existing mutants must die on 2026.11.1 |
+| **m6** spec §7's "Joachim home by default" premise is wrong | accepted; recorded here only, the approved spec is not edited | Global Constraints, test harness |
+| Orchestrator: Task 1 contingency | added | Task 1 Step 4: if red for harness reasons, stop; Joachim picks 1 (recommended) fall back to 2026.10.4 and go on, 2 wait for a plugin release, 3 keep 2026.8.3 |
