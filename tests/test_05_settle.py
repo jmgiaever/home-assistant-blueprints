@@ -84,12 +84,10 @@ async def test_t24_resting_without_the_bolt_ends_the_window_and_leaves_the_door_
     assert fake.calls == [CLEAR]                          # resting: the window ends, the bolt stays open (D33)
     assert hass.states.get(LOCK).state == "unlocked"
     fake.reset_calls()
-    hass.states.async_set(JOACHIM, "not_home")            # H = now + 20
+    hass.states.async_set(JOACHIM, "not_home")
     await hass.async_block_till_done()
-    await clock(19 * MIN)
-    assert fake.calls == []
-    await clock(2 * MIN)
-    assert fake.calls == [LOCK_CALL]                      # vacant: bolt; no window left to clear
+    await clock(5 * MIN)
+    assert fake.calls == [LOCK_CALL]                      # a departure no longer pushes P (D77): vacant at the next tick
 
 
 async def test_t24_person_in_a_zone_inside_the_home_zone_is_present(hass, fake: FakeTTLock, policy, clock) -> None:

@@ -7,7 +7,7 @@ MIN = 60
 
 
 async def test_t19_occupied_on_unlock_then_resting_at_h_with_hooks(hass, fake: FakeTTLock, policy, clock, hooks) -> None:
-    await policy()
+    await policy(departure_delay=2)                       # D = 2 min, so the fixture's 180 s absence is a real departure and the arrival pushes P (D77)
     hass.states.async_set(JOACHIM, "home")
     await hass.async_block_till_done()
     fake.unlocked_by("unlock by fingerprint", "Joachim")
@@ -24,7 +24,7 @@ async def test_t19_occupied_on_unlock_then_resting_at_h_with_hooks(hass, fake: F
     assert len(hooks["on_resting"]) == 1 and hooks["on_vacant"] == []
 
 
-async def test_t20_label_flips_resting_to_vacant_on_the_safety_net_without_lock_calls(hass, fake: FakeTTLock, policy, clock, hooks) -> None:
+async def test_t20_label_flips_resting_to_vacant_at_the_departure_without_lock_calls(hass, fake: FakeTTLock, policy, clock, hooks) -> None:
     await policy()
     hass.states.async_set(JOACHIM, "home")
     await hass.async_block_till_done()
@@ -33,9 +33,9 @@ async def test_t20_label_flips_resting_to_vacant_on_the_safety_net_without_lock_
     await clock(46 * MIN)
     assert hass.states.get(STATE).state == "resting"
     fake.reset_calls()
-    hass.states.async_set(JOACHIM, "not_home")            # H = now + 20: label 'occupied' meanwhile
+    hass.states.async_set(JOACHIM, "not_home")            # no P push (D77): the label is 'vacant' at once
     await hass.async_block_till_done()
-    assert hass.states.get(STATE).state == "occupied"
+    assert hass.states.get(STATE).state == "vacant"
     await clock(26 * MIN)
     assert hass.states.get(STATE).state == "vacant"
     assert len(hooks["on_vacant"]) == 1
@@ -43,7 +43,7 @@ async def test_t20_label_flips_resting_to_vacant_on_the_safety_net_without_lock_
 
 
 async def test_t20_label_reads_resting_while_in_a_zone_inside_the_home_zone(hass, fake: FakeTTLock, policy, clock, hooks) -> None:
-    await policy()
+    await policy(departure_delay=2)                       # D = 2 min, so the fixture's 180 s absence is a real departure and the arrival pushes P (D77)
     hass.states.async_set(JOACHIM, "Stabburet", {"in_zones": ["zone.stabburet", "zone.home"]})
     await hass.async_block_till_done()
     fake.unlocked_by("unlock by fingerprint", "Joachim")

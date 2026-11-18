@@ -330,6 +330,11 @@ triggers:
     entity_id: !input motion_sensors
     from: ["on", "off"]
     to: ["on", "off"]
+  - id: resting_motion
+    trigger: state
+    entity_id: !input resting_sensors
+    from: "off"
+    to: "on"
   - id: activity_presence
     trigger: state
     entity_id: !input presence_entities
@@ -417,13 +422,17 @@ variables:
       {%- endif -%}
     {%- endfor -%}
     {{ ns.present }}
-  presence_push: >-
-    {%- set on_site = namespace(before=false, after=false) -%}
+  # D72, D91: the awake window A in minutes (Task 6 makes it V once a departure is confirmed)
+  awake_minutes: "{{ motion_delay }}"
+  # D77: only an arrival (known not present -> present after an absence of at least D) pushes by P
+  arrival_push: >-
+    {%- set on_site = namespace(before=false, after=false, away_s=0) -%}
     {%- if trigger.id == 'activity_presence' and trigger.from_state is not none and trigger.to_state is not none -%}
       {%- set on_site.before = trigger.from_state.state == 'home' or 'zone.home' in (trigger.from_state.attributes.in_zones | default([])) -%}
       {%- set on_site.after = trigger.to_state.state == 'home' or 'zone.home' in (trigger.to_state.attributes.in_zones | default([])) -%}
+      {%- set on_site.away_s = (now() - trigger.from_state.last_changed).total_seconds() -%}
     {%- endif -%}
-    {{ on_site.before or on_site.after }}
+    {{ on_site.after and not on_site.before and on_site.away_s >= departure_delay * 60 }}
   resting_recent: >-
     {%- set ns = namespace(recent=false) -%}
     {%- for s in expand(resting_sensors) -%}
@@ -439,13 +448,22 @@ variables:
     {{ settle_trigger and helper_ok and now_ts >= h_ts and not activity_on and automation_age >= 120 }}
 
 actions:
-  # ---- timer push (R0, R1) ----
+  # ---- H moves (R0, R1; D72–D77): living motion pushes by A unless it is the tail of a bedroom on-edge less than
+  #      45 s old (D73), an unlock by U, an arrival by P; the first bedroom motion pulls H to now + R, never later ----
   - variables:
+      bed_veto: >-
+        {%- set ns = namespace(v=false) -%}
+        {%- for s in expand(resting_sensors) -%}
+          {%- if s.state == 'on' and now_ts - as_timestamp(s.last_changed) < 45 -%}{%- set ns.v = true -%}{%- endif -%}
+        {%- endfor -%}
+        {{ ns.v }}
       push_delay_minutes: >-
-        {%- if trigger.id == 'activity_motion' or (occupy_requested and operator_trusted) -%}{{ motion_delay }}
-        {%- elif presence_push -%}{{ presence_delay }}
+        {%- if trigger.id == 'activity_motion' and not (trigger.to_state.state == 'off' and bed_veto) -%}{{ awake_minutes }}
+        {%- elif occupy_requested and operator_trusted -%}{{ unlock_delay }}
+        {%- elif arrival_push -%}{{ presence_delay }}
         {%- else -%}0{%- endif -%}
       push_ts: "{{ (now_ts + (push_delay_minutes | float(0)) * 60) | round(0, 'ceil') | int }}"
+      pull_ts: "{{ (now_ts + resting_delay * 60) | round(0, 'ceil') | int }}"
   - if:
       - condition: template
         value_template: "{{ (push_delay_minutes | float(0)) > 0 and event_is_fresh and push_ts > h_ts }}"
@@ -455,6 +473,16 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ push_ts }}"
+  # the bedroom pull compares with H as it is now, not as the trigger saw it (a queued run before it may have moved H)
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'resting_motion' and event_is_fresh and helper_ok and pull_ts < (state_attr(vacancy_helper, 'timestamp') | float(0)) }}"
+    then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "{{ vacancy_helper }}"
+        data:
+          timestamp: "{{ pull_ts }}"
   # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
   #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
   - variables:
