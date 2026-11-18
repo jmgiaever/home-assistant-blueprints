@@ -454,7 +454,7 @@ actions:
           title: "Cabin auto-lock: could not end the passage window"
           message: >-
             {{ lock_entity }} still holds a passage window although the cabin has settled (gateway or cloud).
-            Retrying every 5 minutes; the lock's own schedule ends the window at the latest at its written end.
+            Retrying every 5 minutes; the lock's own schedule ends the window at the latest at its written end.{{ ' The door is also unlocked.' if not is_state(lock_entity, 'locked') else '' }}
       - if:
           - condition: template
             value_template: "{{ trigger.id == 'safety_net' and start_ts < h_now + 600 }}"
@@ -483,7 +483,7 @@ actions:
           end_time: "{{ end_hhmm }}"
           days:
             - "{{ today_key }}"
-        continue_on_error: true
+        # no continue_on_error: a raising write must end the run (D29, D94)
       - wait_template: "{{ is_state(passage_mode_sensor, 'on') }}"
         timeout: "00:00:10"
         continue_on_timeout: true
@@ -601,7 +601,7 @@ actions:
                   entity_id: "{{ lock_entity }}"
                 data:
                   enabled: false
-                continue_on_error: true
+                # no continue_on_error: a raising write must end the run (D29, D94)
               - wait_template: "{{ is_state(passage_mode_sensor, 'off') }}"
                 timeout: "00:00:10"
                 continue_on_timeout: true

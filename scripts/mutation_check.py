@@ -17,6 +17,8 @@ import tempfile
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 BLUEPRINT = REPO / "automation" / "cabin_auto_lock.yaml"
+# the comment that stands where the two passage writes had continue_on_error (spec D94)
+D94_NOTE = "# no continue_on_error: a raising write must end the run (D29, D94)"
 
 MUTATIONS: list[tuple[str, str, str]] = [
     ("drop the now >= H check",
@@ -74,7 +76,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "                  entity_id: \"{{ lock_entity }}\"\n"
      "                data:\n"
      "                  enabled: false\n"
-     "                continue_on_error: true\n"
+     "                " + D94_NOTE + "\n"
      "              - wait_template: \"{{ is_state(passage_mode_sensor, 'off') }}\"\n"
      "                timeout: \"00:00:10\"\n"
      "                continue_on_timeout: true\n"
@@ -93,7 +95,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "                  entity_id: \"{{ lock_entity }}\"\n"
      "                data:\n"
      "                  enabled: false\n"
-     "                continue_on_error: true\n"
+     "                " + D94_NOTE + "\n"
      "              - wait_template: \"{{ is_state(passage_mode_sensor, 'off') }}\"\n"
      "                timeout: \"00:00:10\"\n"
      "                continue_on_timeout: true\n"),
@@ -149,7 +151,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "          end_time: \"{{ end_hhmm }}\"\n"
      "          days:\n"
      "            - \"{{ today_key }}\"\n"
-     "        continue_on_error: true\n"
+     "        " + D94_NOTE + "\n"
      "      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"\n"
      "        timeout: \"00:00:10\"\n"
      "        continue_on_timeout: true\n",
@@ -164,7 +166,7 @@ MUTATIONS: list[tuple[str, str, str]] = [
      "          end_time: \"{{ end_hhmm }}\"\n"
      "          days:\n"
      "            - \"{{ today_key }}\"\n"
-     "        continue_on_error: true\n"
+     "        " + D94_NOTE + "\n"
      "      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"\n"
      "        timeout: \"00:00:10\"\n"
      "        continue_on_timeout: true\n"
@@ -264,6 +266,19 @@ MUTATIONS: list[tuple[str, str, str]] = [
     ("repair a window that has already ended",
      "{{ not w_none and sensor_off and exec_ts < w_ts }}",
      "{{ not w_none and sensor_off }}"),
+    # ---- D94: a raising passage write ends the run (2026-11-17 spec D94) ----
+    ("D94: the clear keeps continue_on_error",
+     "                  enabled: false\n                " + D94_NOTE + "\n              - wait_template: \"{{ is_state(passage_mode_sensor, 'off') }}\"",
+     "                  enabled: false\n                continue_on_error: true\n              - wait_template: \"{{ is_state(passage_mode_sensor, 'off') }}\""),
+    ("D94: the arrival write keeps continue_on_error",
+     "            - \"{{ today_key }}\"\n        " + D94_NOTE + "\n      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"",
+     "            - \"{{ today_key }}\"\n        continue_on_error: true\n      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\""),
+    ("D94: the stuck-clear message never names the open bolt",
+     "{{ ' The door is also unlocked.' if not is_state(lock_entity, 'locked') else '' }}",
+     ""),
+    ("D94: the stuck-clear message names the bolt even when it is locked",
+     "' The door is also unlocked.' if not is_state(lock_entity, 'locked')",
+     "' The door is also unlocked.' if true"),
 ]
 
 

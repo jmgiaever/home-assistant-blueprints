@@ -37,6 +37,7 @@ class FakeTTLock:
         self.passage_helper_entity: str | None = None   # set by the policy fixture
         self._failures: Counter[str] = Counter()
         self._raises: Counter[str] = Counter()
+        self._raise_errors: dict[str, type[Exception]] = {}
         hass.states.async_set(LOCK, "locked")
         hass.states.async_set(SWITCH, "on", {"seconds": 30})
         hass.states.async_set(TRIGGER, "Unknown")
@@ -52,7 +53,8 @@ class FakeTTLock:
         self.calls.append((name, dict(call.data)))
         if self._raises[name] > 0:
             self._raises[name] -= 1
-            raise RequestFailed("API returned: {'errcode': -3002, 'errmsg': 'The gateway is offline. Please check and try again.'}")
+            raise self._raise_errors.get(name, RequestFailed)(
+                "API returned: {'errcode': -3002, 'errmsg': 'The gateway is offline. Please check and try again.'}")
         if self._failures[name] > 0:
             self._failures[name] -= 1
             return False
@@ -93,9 +95,15 @@ class FakeTTLock:
         """Make the next `times` calls of `service` record but not change state (the cloud accepted, the lock did nothing)."""
         self._failures[service] += times
 
-    def raise_on(self, service: str, times: int = 1) -> None:
-        """Make the next `times` calls of `service` raise like the integration's RequestFailed (the run aborts)."""
+    def raise_on(self, service: str, times: int = 1, error: type[Exception] = RequestFailed) -> None:
+        """Make the next `times` calls of `service` raise `error` (default: the integration's RequestFailed; a
+        HomeAssistantError stands for an unavailable entity or a ServiceValidationError, spec D94)."""
         self._raises[service] += times
+        self._raise_errors[service] = error
+
+    def stop_raising(self) -> None:
+        """The gateway is back: calls queued by raise_on no longer raise."""
+        self._raises.clear()
 
     # ---- what the physical lock / cloud reports ----
     def refresh_passage(self) -> None:

@@ -1,8 +1,10 @@
 """Task 4: a raising passage write leaves W recorded and the sensor off; the tick repairs and notifies (D29, D37)."""
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .conftest import CLEAR, KITCHEN, STATE, VACATE, at, local_ts, open_data, set_helper, w_is_none, w_ts
+from .conftest import LOCK_CALL
 from .fakes import LOCK, PASSAGE, FakeTTLock
 
 MIN = 60
@@ -250,4 +252,95 @@ async def test_t58_the_stuck_clear_push_happens_once_however_late_the_tick_runs(
     await clock(300, step=300)                            # the 14:35 tick runs late, at 14:35:15: past H + 10 min by the run's clock
     assert len(hooks["notify"]) == 1
     await clock(30 * MIN)
+    assert len(hooks["notify"]) == 1
+
+
+# ---- D94: a raising passage write ends the run under HA >= 2026.10 too (spec D94, §11.1) ----
+
+async def _occupied_at_1418(hass, fake: FakeTTLock, policy, freezer) -> None:
+    """14:18:30.123: unlocked by Joachim; W = 23:59, the window live, H = 15:03:31; the calls cleared."""
+    freezer.move_to(at(14, 15))
+    await policy()
+    fake.unlocked_by("unlock by fingerprint", "Joachim")
+    await hass.async_block_till_done()
+    fake.reset_calls()
+
+
+async def test_t119_a_home_assistant_error_at_the_arrival_write_ends_the_run(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """A HomeAssistantError (an unavailable entity, a ServiceValidationError) at the arrival write ends the run like
+    RequestFailed (T31): W recorded, no label yet; the next tick raises the arrival-window notice and repairs."""
+    freezer.move_to(at(14, 15))
+    await policy()                                        # 14:18:30.123
+    fake.raise_on("ttlock.configure_passage_mode", times=1, error=HomeAssistantError)
+    fake.event("unlock by fingerprint", operator="Joachim")
+    await hass.async_block_till_done()                    # would hang in the 10 s wait if the run continued
+    assert fake.calls_of("ttlock.configure_passage_mode") == [open_data("14:18", "23:59", "wed")]
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)
+    assert hass.states.get(PASSAGE).state == "off"
+    assert notifications["create"] == []
+    assert hass.states.get(STATE).state == "vacant" and hooks["on_occupied"] == []   # the label is after the write
+    await clock(90, step=90)                              # the 14:20:00 tick, 90 s after W: notify, then repair
+    assert [c.data["notification_id"] for c in notifications["create"]] == [WINDOW_NOTIFICATION]
+    assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("14:20", "23:59", "wed")
+    assert hass.states.get(PASSAGE).state == "on"
+
+
+async def test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """A HomeAssistantError at the settle's clear ends the run with the bolt locked and W kept (T32): every tick
+    retries, the 15:10 tick reports the stuck clear with one push, and the clear that succeeds forgets W."""
+    await _occupied_at_1418(hass, fake, policy, freezer)
+    fake.raise_on("ttlock.configure_passage_mode", times=3, error=HomeAssistantError)
+    await clock(46 * MIN)                                 # the settle at 15:03:31: bolt, then the clear raises
+    assert fake.calls == VACATE and hass.states.get(LOCK).state == "locked"
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)   # kept: the forget is after the clear (D29)
+    await clock(10 * MIN)                                 # 15:05 retries (raises); 15:10 reports, retries (raises)
+    assert [c.data["title"] for c in notifications["create"]] == [STUCK_CLEAR]
+    assert "The door is also unlocked." not in notifications["create"][0].data["message"]   # the bolt is locked
+    assert len(hooks["notify"]) == 1
+    assert len(fake.calls_of("ttlock.configure_passage_mode")) == 3
+    await clock(5 * MIN)                                  # the 15:15 tick: the clear succeeds
+    assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
+    assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]
+
+
+async def test_t121_a_clear_that_raises_while_the_window_is_already_off(hass, fake: FakeTTLock, policy, clock, freezer, notifications) -> None:
+    """clear_due rests on W, not on the sensor, so the settle clears even when the sensor already reads off (the
+    lock dropped the window, or a clear took effect before the raise). A raise there ends the run with W kept; the
+    next tick's clear forgets W. No stuck-clear notice: that needs a live window."""
+    await _occupied_at_1418(hass, fake, policy, freezer)
+    await clock(42 * MIN)                                 # 15:00:30.123: after the last tick before H
+    fake.lose_window()                                    # the sensor reads off before the settle
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    await clock(4 * MIN)                                  # the settle at 15:03:31: bolt, then the clear raises
+    assert fake.calls == VACATE and hass.states.get(LOCK).state == "locked"
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)   # kept, although the sensor reads off
+    assert hass.states.get(PASSAGE).state == "off"
+    await clock(5 * MIN)                                  # the 15:05 tick: the clear succeeds and forgets W
+    assert fake.calls == VACATE + [CLEAR]
+    assert w_is_none(hass)
+    assert notifications["create"] == []
+
+
+async def test_t123_gateway_offline_the_bolt_and_the_clear_both_raise(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
+    """With the gateway offline the bolt raises too (continued past, retried in the run) and the clear ends the run:
+    the door stays unlocked with W kept and no notice at H; the stuck-clear notice names the open bolt, with one
+    push; once the gateway is back the next tick locks, clears, forgets W and dismisses (review I1)."""
+    await _occupied_at_1418(hass, fake, policy, freezer)
+    fake.raise_on("lock.lock", times=100)
+    fake.raise_on("ttlock.configure_passage_mode", times=100)
+    await clock(45 * MIN)                                 # 15:03:30.123
+    await clock(60, step=5)                               # the settle at 15:03:31: bolt, wait, retry, wait, clear; 15:04:30
+    assert fake.calls == [LOCK_CALL, LOCK_CALL, CLEAR]
+    assert hass.states.get(LOCK).state == "unlocked"
+    assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)
+    assert notifications["create"] == []
+    await clock(7 * MIN, step=5)                          # 15:05 settles again (raises); 15:10 is ≥ H + 5 min; 15:11:30
+    assert [c.data["title"] for c in notifications["create"]] == [STUCK_CLEAR]
+    assert notifications["create"][0].data["message"].endswith("The door is also unlocked.")
+    assert len(hooks["notify"]) == 1
+    fake.stop_raising()                                   # the gateway is back
+    await clock(5 * MIN, step=5)                          # the 15:15 tick: lock, clear, forget W, dismiss
+    assert hass.states.get(LOCK).state == "locked"
+    assert w_is_none(hass) and hass.states.get(PASSAGE).state == "off"
+    assert [c.data["notification_id"] for c in notifications["dismiss"]] == ["cabin_auto_lock_lock_hytta"]
     assert len(hooks["notify"]) == 1

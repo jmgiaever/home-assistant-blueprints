@@ -60,31 +60,43 @@ async def test_fake_passage_mode_mirrors_the_schedule_and_the_clock(hass: HomeAs
     assert fake.window is None and hass.states.get(PASSAGE).state == "off"
 
 
-async def test_harness_a_raising_service_aborts_the_run_and_the_next_run_completes(hass: HomeAssistant, fake: FakeTTLock, caplog) -> None:
-    """Pins the HA fact the failure design rests on (amendment §2): a plain Exception from a service ends the run
-    even with continue_on_error (HA continues only past HomeAssistantError); the next run is unaffected."""
-    assert await async_setup_component(hass, "input_boolean", {"input_boolean": {"probe": {}}})
+async def test_harness_a_raising_service_ends_the_run_only_without_continue_on_error(hass: HomeAssistant, fake: FakeTTLock, caplog) -> None:
+    """Pins the HA fact D94 rests on (spec D94, §11.1): since HA 2026.10 a plain Exception from a service call is
+    wrapped into a HomeAssistantError and continued past when the step has continue_on_error, and still ends the run
+    when it has none (helpers/script.py 2026.10.4:1096-1101); the next run is unaffected."""
+    probes = {"with_coe": True, "without_coe": False}
+    assert await async_setup_component(hass, "input_boolean", {"input_boolean": {name: {} for name in probes}})
     assert await async_setup_component(hass, "automation", {"automation": [{
-        "id": "probe", "alias": "probe", "mode": "queued",
-        "triggers": [{"trigger": "state", "entity_id": "input_boolean.probe", "to": "on"}],
+        "id": name, "alias": name, "mode": "queued",
+        "triggers": [{"trigger": "state", "entity_id": f"input_boolean.{name}", "to": "on"}],
         "actions": [
             {"action": "ttlock.configure_passage_mode", "target": {"entity_id": LOCK},
-             "data": {"enabled": False}, "continue_on_error": True},
+             "data": {"enabled": False}, **({"continue_on_error": True} if coe else {})},
             {"action": "lock.lock", "target": {"entity_id": LOCK}},
         ],
-    }]})
+    } for name, coe in probes.items()]})
     await hass.async_block_till_done()
+
+    async def toggle(name: str) -> list[str]:
+        """Toggle the probe's input_boolean; return the service calls the runs made meanwhile."""
+        fake.reset_calls()
+        await hass.services.async_call("input_boolean", "toggle", {"entity_id": f"input_boolean.{name}"}, blocking=True)
+        await hass.async_block_till_done()
+        return [n for n, _ in fake.calls]
+
     fake.set_lock_state("unlocked")
     fake.raise_on("ttlock.configure_passage_mode", times=1)
-    await hass.services.async_call("input_boolean", "turn_on", {"entity_id": "input_boolean.probe"}, blocking=True)
-    await hass.async_block_till_done()
-    assert [n for n, _ in fake.calls] == ["ttlock.configure_passage_mode"]     # the run died at the raising call
+    assert await toggle("with_coe") == ["ttlock.configure_passage_mode", "lock.lock"]   # continued past the raise
+    assert hass.states.get(LOCK).state == "locked"
+    assert "Unexpected error while executing automation automation.with_coe" not in caplog.text
+
+    fake.set_lock_state("unlocked")
+    fake.raise_on("ttlock.configure_passage_mode", times=1)
+    assert await toggle("without_coe") == ["ttlock.configure_passage_mode"]            # the run ended at the raise
     assert hass.states.get(LOCK).state == "unlocked"
-    assert "Unexpected error while executing automation automation.probe" in caplog.text
-    await hass.services.async_call("input_boolean", "turn_off", {"entity_id": "input_boolean.probe"}, blocking=True)
-    await hass.services.async_call("input_boolean", "turn_on", {"entity_id": "input_boolean.probe"}, blocking=True)
-    await hass.async_block_till_done()
-    assert [n for n, _ in fake.calls] == ["ttlock.configure_passage_mode", "ttlock.configure_passage_mode", "lock.lock"]
+    assert "Unexpected error while executing automation automation.without_coe" in caplog.text
+    assert await toggle("without_coe") == []                                           # off: no run
+    assert await toggle("without_coe") == ["ttlock.configure_passage_mode", "lock.lock"]   # the next run completes
     assert hass.states.get(LOCK).state == "locked"
 
 
