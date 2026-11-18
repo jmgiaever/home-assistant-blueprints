@@ -231,3 +231,17 @@ def test_b_evidence_exactly_at_the_bound_counts_without_a_return() -> None:
     p = pres([(utc(17, 12, 0), False), (utc(17, 15, 0), True)])
     r = occupancy.analyse(base([], lock=[(utc(17, 11, 0), "locked"), (utc(17, 15, 0), "unlocked")]), p)
     assert r["b_departures"][0]["cause"] is None
+
+
+def test_c_end_before_the_departure_gives_zero_not_a_reversed_interval() -> None:
+    r = occupancy.analyse(base([]), pres([(utc(17, 12, 0), False)]), end=t(8, 0))
+    assert r["c_free_while_away_s"][0]["seconds"] == 0 and r["c_free_while_away_s"][0]["open"] is True
+
+
+def test_occupancy_refuses_an_end_without_an_offset(monkeypatch, tmp_path, capsys) -> None:
+    hp, pp = tmp_path / "h.json", tmp_path / "p.json"
+    hp.write_text(json.dumps(base([])))
+    pp.write_text(json.dumps(pres([])))
+    monkeypatch.setattr("sys.argv", ["occupancy.py", str(hp), str(pp), "--end", "2026-10-18T00:00:00"])
+    assert occupancy.main() == 2
+    assert capsys.readouterr().err.startswith("ERROR:")

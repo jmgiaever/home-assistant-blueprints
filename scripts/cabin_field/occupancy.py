@@ -32,7 +32,7 @@ an accuracy or any other attribute. Prints one JSON report:
 
 Blind spots. A person reading unavailable/unknown counts as not on site and can create a phantom departure. The
 presence state can be a zone name (not only home/not_home); only the on_site flag is read.
- The recorder has no last_reported, so a sensor that re-reports the same state leaves no trace: reports
+The recorder has no last_reported, so a sensor that re-reports the same state leaves no trace: reports
 are invisible here. A settle is read from the label, not from what the rules saw. Living and bedroom "transitions"
 in (a) and (e) are on<->off changes only. Times in the report are local (tz) ISO strings.
 """
@@ -140,7 +140,7 @@ def analyse(history: list, presence: list, m: float = 120, r: float = 15, d: flo
     b_out, c_out = [], []
     for t_d in departures:
         back = _first_after([ts for ts, a, b in _changes(site) if b == "on"], t_d)
-        stop = back or end or data_end or t_d
+        stop = max(back or end or data_end or t_d, t_d)
         bound = 0 if back else 1        # without a return the bound itself is evidence
         entry = {"t_d": _iso(t_d, tz), "outcome": "returned", "at": None, "cause": None,
                  "false_lock_candidate": False, "open": back is None}
@@ -150,8 +150,8 @@ def analyse(history: list, presence: list, m: float = 120, r: float = 15, d: flo
             if at:
                 entry.update(outcome="locked", at=_iso(at, tz))
                 nxt_unlock = _first_after(unlocks, at) or datetime.max.replace(tzinfo=at.tzinfo)
-                bound = min(nxt_unlock, back or nxt_unlock)
-                entry["false_lock_candidate"] = _first_after(all_edges, at, bound) is not None
+                first_unlock = min(nxt_unlock, back or nxt_unlock)
+                entry["false_lock_candidate"] = _first_after(all_edges, at, first_unlock) is not None
             else:
                 ev: list[tuple[datetime, str]] = [(x, "unlock") for x in unlocks if t_d < x < stop + timedelta(microseconds=bound)]
                 for s in motion.values():
@@ -203,6 +203,8 @@ def _local(s: str, tz: tzinfo) -> datetime | None:
 
 
 def _free_seconds(lock: Series, passage: Series, a: datetime, b: datetime) -> int:
+    if b <= a:
+        return 0
     cuts = sorted({a, b} | {ts for ts, _ in lock + passage if a < ts < b})
     total = 0.0
     for lo, hi in zip(cuts, cuts[1:]):
@@ -226,6 +228,10 @@ def main() -> int:
     ap.add_argument("--v", type=float, default=45)
     ap.add_argument("--end", help="END of the fetch window (ISO with offset): where a departure with no return stops")
     args = ap.parse_args()
+    end = datetime.fromisoformat(args.end) if args.end else None
+    if end is not None and end.tzinfo is None:
+        print("ERROR: --end needs an offset, e.g. 2026-10-18T00:00:00+02:00", file=sys.stderr)
+        return 2
     history, presence = _load(args.history), _load(args.presence)
     have = {s[0]["entity_id"] for s in history if s}
     missing = [e for e in [LABEL, LOCK, *LIVING, *BEDROOM] if e not in have]
@@ -233,7 +239,7 @@ def main() -> int:
         print("ERROR: missing in the data: " + ", ".join(missing or ["presence series"]), file=sys.stderr)
         return 2
     print(json.dumps(analyse(history, presence, args.m, args.r, args.d, args.v,
-                                     end=datetime.fromisoformat(args.end) if args.end else None), indent=1))
+                                     end=end), indent=1))
     return 0
 
 
