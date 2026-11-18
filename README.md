@@ -13,8 +13,20 @@ or newer) and Home Assistant 2025.4 or newer.
 | State | On the lock | When |
 |---|---|---|
 | **Occupied** | a passage window from the arrival until 23:59 (or the night time); auto-lock stays armed | any successful unlock (fingerprint, code, app). The first unlock of a stay still auto-locks once and is undone; every later unlock that day stays unlocked |
-| **Resting** | window ended; bolt locked if "lock the bolt when resting" (default on) | M minutes after the last living-area motion while someone is home or the bedroom was active |
-| **Vacant** | window ended, bolt locked | M minutes after the last living-area motion with nobody home and the bedroom quiet, or at once on an explicit lock (keypad lock key, app, dashboard, voice), or at the night time |
+| **Resting** | window ended; bolt locked if "lock the bolt when resting" (default on) | R minutes after the first bedroom motion, or M minutes after the last living-area motion, while someone is home or the bedroom was active |
+| **Vacant** | window ended, bolt locked | D minutes after the last tracked phone left with nothing moving or unlocking inside; V minutes after the last motion with nobody home; at once on an explicit lock (keypad lock key, app, dashboard, voice); or at the night time |
+
+**Rooms and departures.** Kitchen or living-room motion means someone is up: the door stays free for the awake
+delay M after the last such motion. The first bedroom motion after that brings the settle forward to R minutes
+later; later bedroom motion never postpones it, and the next kitchen or living-room motion makes the cabin awake
+again. A motion sensor that lost its idle and stays `on` keeps the door free only while it keeps reporting
+motion, for at most M after its last report. When no tracked person has been on the site for the departure
+delay D, and nothing moved and nobody unlocked inside since, the door locks and the window ends at once. If
+something did move or unlock, someone untracked is probably inside: then nothing keeps the door free longer
+than the vacancy delay V after the last motion. Only arrivals postpone the settle by P; departures, moves
+between zones on the site and GPS jumps shorter than D do not. Every delay can be changed in the automation's
+settings. Values of M below about 75 min risk locking the door on someone who sits still: a motion sensor can
+stay silent for up to an hour while a person lies still a few metres away.
 
 Why a passage window: the lock's own firmware ends it, so if Home Assistant, the gateway or the network fails during
 a stay the door still locks when the window ends, at 23:59 (or at the night time). Home Assistant ends it earlier,
@@ -47,12 +59,14 @@ overwritten; the lock holds one schedule.
 | Lock | lock, last-trigger sensor, auto-lock switch, passage-mode sensor | required | the TTLock entities of one lock |
 | Lock | last-operator sensor | none | only with a trusted-operator list |
 | Timers | vacancy helper, passage window helper | required | the two `input_datetime` helpers from step 1 |
-| Timers | motion delay M / presence delay P | 45 min / 20 min | |
+| Timers | Awake delay (M) / Vacancy delay (V) / Unlock delay (U) | 45 / 45 / 45 min | M while someone tracked is present; V once nobody is; U after an unlock (V once everyone tracked has left) |
+| Timers | Resting delay (R) / presence delay P | 15 / 20 min | R after the first bedroom motion; P after an arrival |
+| Departure | lock when everyone has left / Departure delay (D) | on / 5 min | 0 = at once |
 | Timers | armed seconds S | 30 s | re-armed only when a settle finds auto-lock disabled |
 | Resting policy | lock the bolt | on | off leaves an unlocked door unlocked while the household is here but quiet |
 | Occupancy | activity motion sensors | none | living areas: keep the door free |
-| Occupancy | resting motion sensors | none | bedrooms: mark the cabin as resting, never keep the door free |
-| Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; a change that starts or ends on the site postpones settling by P; presence marks resting; never keeps the door unlocked |
+| Occupancy | resting motion sensors | none | bedrooms: the first motion after living-area motion brings the settle forward to R minutes later; never keep the door free; recent bedroom motion marks the cabin as resting rather than vacant |
+| Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; an arrival postpones settling by P; when nobody has been present for D, the departure lock applies; presence marks resting; never keeps the door unlocked |
 | Occupancy | trusted operators | none | names as shown by the last-operator sensor; empty = anyone |
 | Night | lock at night / night time | off / 23:00 | also ends a window written before it (rounded down to the minute); a window written after it runs to 23:59 |
 | Safety | undo stale countdown / window | on / 90 s | |
@@ -60,8 +74,9 @@ overwritten; the lock holds one schedule.
 | State output | state helper, on occupied / resting / vacant | none | the `input_select` from step 2 and hooks |
 
 Design and decisions: `docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md`,
-`docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1) and
-`docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md` (amendment 2).
+`docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md` (amendment 1),
+`docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md` (amendment 2) and
+`docs/superpowers/specs/2026-11-17-cabin-auto-lock-room-occupancy-design.md` (rooms and departures).
 
 ## Motion detected lights (`automation/motion_detected_lights.yaml`)
 

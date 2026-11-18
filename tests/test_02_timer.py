@@ -1,4 +1,4 @@
-"""T5 the helper is the max of motion+M, presence+P, unlock+M; T22 resting sensors never push; T16 boot transitions never push."""
+"""T5 the helper is the max of living motion + M (V once everyone tracked has left), unlock + U and arrivals after an absence >= D + P; the bedroom pulls H earlier, never later (D74); T16 boot transitions never push."""
 
 import pytest
 from homeassistant.core import HomeAssistant

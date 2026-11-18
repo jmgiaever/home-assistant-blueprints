@@ -3,7 +3,7 @@
 import pytest
 import yaml
 
-from .conftest import BLUEPRINT
+from .conftest import BLUEPRINT, REPO
 
 
 def blueprint_inputs() -> dict:
@@ -37,3 +37,13 @@ def test_t117_the_awake_delay_warns_below_75_minutes() -> None:
 
 def test_t117_resting_lock_bolt_off_names_its_cost() -> None:
     assert "indefinitely" in blueprint_inputs()["resting_lock_bolt"]["description"]      # K23
+
+
+def test_t118_readme_and_description_explain_rooms_and_departures() -> None:
+    readme = (REPO / "README.md").read_text()
+    for phrase in ("Awake delay (M)", "Resting delay (R)", "Departure delay (D)", "Vacancy delay (V)",
+                   "Unlock delay (U)", "about 75 min", "2026-11-17-cabin-auto-lock-room-occupancy-design.md"):
+        assert phrase in readme, phrase
+    description = BLUEPRINT.read_text().split("  domain: automation")[0]
+    assert "2026-11-17-cabin-auto-lock-room-occupancy-design.md" in description
+    assert "departure" in description and "bedroom" in description

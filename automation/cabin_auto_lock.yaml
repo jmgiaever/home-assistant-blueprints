@@ -9,12 +9,16 @@ blueprint:
     Home Assistant dies or cannot reach the lock, the lock's own firmware locks the door when the
     window ends. Auto-lock stays armed at all times. RESTING = the household is here but quiet: the
     window ends and the bolt follows the resting policy. VACANT = nobody is here: bolt locked, no
-    window. An explicit lock (keypad lock key, app, dashboard, voice) vacates at once. Two
+    window. An explicit lock (keypad lock key, app, dashboard, voice) vacates at once.
+    Kitchen or living-room motion keeps the door free for the awake delay; the first bedroom motion
+    brings the settle forward to the resting delay; when the last tracked person has left for the
+    departure delay with nothing moving inside, the door locks at once. Two
     input_datetime helpers make the timers restart-proof. Enabling this blueprint takes over the
     lock's passage-mode schedule.
     Design and decisions: docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md,
-    docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md and
-    docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md
+    docs/superpowers/specs/2026-09-23-cabin-auto-lock-passage-window-design.md,
+    docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md and
+    docs/superpowers/specs/2026-11-17-cabin-auto-lock-room-occupancy-design.md
     in github.com/jmgiaever/home-assistant-blueprints.
   domain: automation
   author: Joachim M. G. Giæver
