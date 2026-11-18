@@ -516,10 +516,11 @@ MUTATIONS: list[tuple[str, str, str] | tuple[str, str, str, tuple[str, ...]]] = 
      "{%- if departure_confirmed and departure_clear and departure_lock -%}vacant",
      ("tests/test_17_departure_bound.py::test_t102_departure_lock_off_still_caps",)),
     ("D95: drop the late-apply H := now",
-     "and ((r6_lock and not conf_prev) or (settle_due and ns.active)) }}",
+     "and settle_due and ns.active }}",
      "and false }}",
      ("tests/test_12_window_failures.py::test_t125_a_late_settle_with_the_gateway_offline_pushes_once",
-      "tests/test_12_window_failures.py::test_t126_r6_with_h_long_past_and_the_gateway_offline_pushes_once")),
+      "tests/test_12_window_failures.py::test_t126_r6_with_h_long_past_and_the_gateway_offline_pushes_once",
+      "tests/test_12_window_failures.py::test_t130_a_reload_while_away_does_not_re_arm_the_push")),
 ]
 
 

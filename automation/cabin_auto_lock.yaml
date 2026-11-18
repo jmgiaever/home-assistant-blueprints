@@ -587,7 +587,7 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ cap_ts }}"
-  # ---- D95: a settle or R6 first applying > 5 min after H (not 5 min ago; by the run's minute, D49) sets H := now first ----
+  # ---- D95: a settle first applying > 5 min after H (the lazy activity still blocked it 5 min ago) sets H := now first ----
   - if:
       - condition: template
         value_template: >-
@@ -601,7 +601,7 @@ actions:
             {%- endif -%}
           {%- endfor -%}
           {{ helper_ok and (state_attr(vacancy_helper, 'timestamp') | float(0)) < prev
-             and ((r6_lock and not conf_prev) or (settle_due and ns.active)) }}
+             and settle_due and ns.active }}
     then:
       - action: input_datetime.set_datetime
         target:

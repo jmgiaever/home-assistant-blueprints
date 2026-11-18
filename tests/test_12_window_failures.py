@@ -1,10 +1,13 @@
 """Task 4: a raising passage write leaves W recorded and the sensor off; the tick repairs and notifies (D29, D37)."""
 
+import asyncio
+
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from .conftest import (CLEAR, HYTTA, JOACHIM, KITCHEN, LIVING, LOCK_CALL, STATE, VACATE, arrive, at, helper_ts, hm,
-                       local_ts, open_data, put, report, set_helper, w_is_none, w_ts)
+                       local_ts, open_data, put, reload_automation, report, set_helper, w_is_none, w_ts)
 from .fakes import LOCK, PASSAGE, FakeTTLock
 
 MIN = 60
@@ -349,40 +352,97 @@ async def test_t123_gateway_offline_the_bolt_and_the_clear_both_raise(hass, fake
     assert len(hooks["notify"]) == 1
 
 
-# ---- D95 (branch review I1): a policy that first applies more than 5 min after H sets H := now first ----
+# ---- D95 (branch review I1, Fix A review I1/I2): a settle that first applies more than 5 min after H sets H := now ----
 
-async def test_t125_a_late_settle_with_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, until, notifications, hooks) -> None:
+def stepper(hass, freezer):
+    """until() in 5 s steps (as T123's clock(step=5)): every tick and timer fires within 5 s of its time."""
+
+    async def to(hour: int, minute: int, second: int = 0) -> None:
+        target = hm(hour, minute, second)
+        assert target > dt_util.utcnow().timestamp(), "to() needs a target in the future"
+        while (now := dt_util.utcnow().timestamp()) < target:
+            nxt = dt_util.utc_from_timestamp(min(now + 5, target))
+            freezer.move_to(nxt)
+            async_fire_time_changed(hass, nxt)
+            for _ in range(20):
+                await asyncio.sleep(0)
+
+    return to
+
+
+async def _t126_scene(hass, fake: FakeTTLock, policy, freezer, to) -> None:
+    """Probe b: M = 60; living on 09:10 (H 10:10) re-reporting to 10:40 (active to 11:40, then by V = 45 to 11:25);
+    the gateway offline; Joachim not_home 10:45."""
+    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **{**HYTTA, "motion_delay": 60})
+    await to(9, 5); await arrive(hass, fake)
+    await to(9, 10); await put(hass, LIVING, "on")                 # H 10:10, no idle ever
+    for m in range(20, 101, 10):                                   # 09:20 … 10:40
+        await to(9 + m // 60, m % 60); await report(hass, LIVING)
+    fake.raise_on("lock.lock", times=100000); fake.raise_on("ttlock.configure_passage_mode", times=100000)
+    await to(10, 45); assert fake.calls == []
+    await put(hass, JOACHIM, "not_home")                           # R6 at 10:50: H is 40 min past
+
+
+async def test_t125_a_late_settle_with_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
     """Probe a: the lazy activity (D78) holds the settle 80 min past H; the settle at 12:30 sets H := 12:30 and fails,
     so the stuck-clear notice comes from 12:35 with exactly one push."""
+    to = stepper(hass, freezer)
     freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **HYTTA)
-    await until(9, 5); await arrive(hass, fake)
-    await until(9, 10); await put(hass, LIVING, "on")              # H 11:10, no idle ever
+    await to(9, 5); await arrive(hass, fake)
+    await to(9, 10); await put(hass, LIVING, "on")                 # H 11:10, no idle ever
     for h, m in [(9, 15), (9, 25), (9, 35), (9, 45), (9, 55), (10, 5), (10, 15), (10, 25), (10, 30)]:
-        await until(h, m); await report(hass, LIVING)              # active until 12:30
-    fake.raise_on("lock.lock", times=1000); fake.raise_on("ttlock.configure_passage_mode", times=1000)
-    await until(12, 0); assert fake.calls == []
-    await until(13, 30)
+        await to(h, m); await report(hass, LIVING)                 # active until 12:30
+    fake.raise_on("lock.lock", times=100000); fake.raise_on("ttlock.configure_passage_mode", times=100000)
+    await to(12, 0); assert fake.calls == []
+    await to(13, 30)
     assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
     assert len(hooks["notify"]) == 1
     assert helper_ts(hass) == hm(12, 30)                           # the settle's H := now, not moved again
 
 
-async def test_t126_r6_with_h_long_past_and_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, until, notifications, hooks) -> None:
-    """Probe b: M = 60, the living sensor active (D78) past H; R6 at 10:50 cannot lock, the door stays unlocked with
-    nobody home; the stuck-clear notice comes with exactly one push."""
-    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **{**HYTTA, "motion_delay": 60})
-    await until(9, 5); await arrive(hass, fake)
-    await until(9, 10); await put(hass, LIVING, "on")              # H 10:10, no idle ever
-    for m in range(20, 101, 10):                                   # 09:20 … 10:40
-        await until(9 + m // 60, m % 60); await report(hass, LIVING)
-    fake.raise_on("lock.lock", times=1000); fake.raise_on("ttlock.configure_passage_mode", times=1000)
-    await until(10, 45); assert fake.calls == []
-    await put(hass, JOACHIM, "not_home")                           # R6 at 10:50: H is 40 min past
-    await until(12, 30)
-    assert fake.calls_of("lock.lock") != []                        # R6 and the settles tried
+async def test_t126_r6_with_h_long_past_and_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
+    """Probe b: R6 at 10:50 cannot lock and leaves H; the settle at 11:25 (the activity ends by V) sets H := 11:25,
+    so with the door unlocked and nobody home the stuck-clear notice comes with exactly one push (11:30)."""
+    to = stepper(hass, freezer)
+    await _t126_scene(hass, fake, policy, freezer, to)
+    await to(11, 24, 55)
+    assert fake.calls_of("lock.lock") != [] and helper_ts(hass) == hm(10, 10)   # R6 and its retries tried, H kept
+    await to(11, 25, 30)
+    assert helper_ts(hass) == hm(11, 25)                           # the settle's first late application
+    await to(12, 30)
     assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
     assert len(hooks["notify"]) == 1
     assert hass.states.get(LOCK).state == "unlocked"
+
+
+async def test_t130_a_reload_while_away_does_not_re_arm_the_push(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
+    """After a reload t_d is clamped to load + 120 s, so R6 re-confirms at 12:38; that is no settle onset, H stays."""
+    to = stepper(hass, freezer)
+    await _t126_scene(hass, fake, policy, freezer, to)
+    await to(12, 30)
+    assert len(hooks["notify"]) == 1
+    await to(12, 31); await reload_automation(hass)
+    await to(13, 0)
+    assert len(hooks["notify"]) == 1
+    assert helper_ts(hass) == hm(11, 25)
+
+
+async def test_t131_a_departure_after_a_late_settle_does_not_push_again(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
+    """Probe e: the settle at H 11:11 fails with the gateway offline and pushes at 11:20; Joachim leaves at 11:33 and
+    R6 at 11:38 applies with H long past, which moves no H and pushes nothing more."""
+    to = stepper(hass, freezer)
+    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **HYTTA)
+    await to(9, 5); await arrive(hass, fake)
+    await to(9, 10); await put(hass, LIVING, "on")
+    await to(9, 11); await put(hass, LIVING, "off")                # H 11:11
+    fake.raise_on("lock.lock", times=100000); fake.raise_on("ttlock.configure_passage_mode", times=100000)
+    await to(11, 33)
+    assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
+    assert len(hooks["notify"]) == 1                               # the 11:20 tick
+    await put(hass, JOACHIM, "not_home")                           # R6 at 11:38
+    await to(12, 0)
+    assert len(hooks["notify"]) == 1
+    assert helper_ts(hass) == hm(11, 11)
 
 
 async def test_t129_an_on_time_settle_leaves_h_unchanged(hass, fake: FakeTTLock, policy, freezer, until) -> None:
