@@ -9,7 +9,7 @@ are folded in:
 - Q2: M = 120 min, adjustable.
 - Q3: R = 15 min, adjustable, bolt locked.
 
-**Still open:** Q4 (D80; option 1, D = 5 min, is the working value). The pre-deploy walk test V22 is a gate (D93).
+**Q4 answered (2026-11-18):** option 1, "Lock 5 min after leaving", so D = 5 min and D80 stands as written. The pre-deploy walk test V22 is a gate (D93).
 W-6's journal checks V27/V28 are answered with no counter-example (§12).
 
 **Amends** `docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md` (*amendment 2*). Amendment 2
