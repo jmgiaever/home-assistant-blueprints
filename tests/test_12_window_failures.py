@@ -3,7 +3,7 @@
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .conftest import CLEAR, KITCHEN, LOCK_CALL, STATE, VACATE, at, local_ts, open_data, set_helper, w_is_none, w_ts
+from .conftest import CLEAR, KITCHEN, LOCK_CALL, STATE, VACATE, at, local_ts, open_data, report, set_helper, w_is_none, w_ts
 from .fakes import LOCK, PASSAGE, FakeTTLock
 
 MIN = 60
@@ -156,7 +156,9 @@ async def test_t32_a_blocked_settle_is_not_a_stuck_clear_activity_on(hass, fake:
     hass.states.async_set(KITCHEN, "on")                  # held on, past H + 5 min
     await hass.async_block_till_done()
     notifications["create"].clear()
-    await clock(55 * MIN)
+    for _ in range(165):                                  # held on and still reporting (D78)
+        await clock(20, step=20)
+        await report(hass, KITCHEN)
     assert notifications["create"] == [] and hooks["notify"] == []
     assert hass.states.get(PASSAGE).state == "on"
 

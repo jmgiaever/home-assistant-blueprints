@@ -413,7 +413,6 @@ variables:
   helper_ok: "{{ state_attr(vacancy_helper, 'timestamp') is not none }}"
   now_ts: "{{ now().timestamp() }}"
   event_marker: "{{ expand(last_trigger_sensor) | map(attribute='last_changed') | map('string') | first | default('') }}"
-  activity_on: "{{ expand(motion_sensors) | selectattr('state', 'eq', 'on') | list | count > 0 }}"
   persons_present: >-
     {%- set ns = namespace(present=false) -%}
     {%- for s in expand(presence_entities) -%}
@@ -424,6 +423,29 @@ variables:
     {{ ns.present }}
   # D72, D91: the awake window A in minutes (Task 6 makes it V once a departure is confirmed)
   awake_minutes: "{{ motion_delay }}"
+  # D78 (review N1): the latest bedroom on-edge. An off sensor counts from last_changed − 60 s (the Heiman holds on
+  # ≥ 60 s after its last detection); any other state, unavailable included, counts at its last_changed (plan call 1)
+  t_bed: >-
+    {%- set ns = namespace(t=0) -%}
+    {%- for s in expand(resting_sensors) -%}
+      {%- if s.state == 'off' -%}
+        {%- set ns.t = [ns.t, as_timestamp(s.last_changed) - 60] | max -%}
+      {%- else -%}
+        {%- set ns.t = [ns.t, as_timestamp(s.last_changed)] | max -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.t }}
+  # D78: a living sensor is active while it reads on with a genuine re-report (≥ 5 s after its last change, P2) that
+  # came after the last bedroom on-edge + 45 s and less than A ago; a re-report fires no trigger, so it is read here
+  activity_on: >-
+    {%- set ns = namespace(on=false) -%}
+    {%- for s in expand(motion_sensors) -%}
+      {%- set rep = as_timestamp(s.last_reported) -%}
+      {%- if s.state == 'on' and rep - as_timestamp(s.last_changed) >= 5 and rep > t_bed + 45 and now_ts - rep < awake_minutes * 60 -%}
+        {%- set ns.on = true -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.on }}
   # D77: only an arrival (known not present -> present after an absence of at least D) pushes by P
   arrival_push: >-
     {%- set on_site = namespace(before=false, after=false, away_s=0) -%}
@@ -760,7 +782,8 @@ actions:
       - variables:
           label: >-
             {%- set h = state_attr(vacancy_helper, 'timestamp') | float(0) -%}
-            {{ 'occupied' if now().timestamp() < h else ('resting' if (persons_present or resting_recent) else 'vacant') }}
+            {%- if now().timestamp() < h or activity_on -%}occupied
+            {%- else -%}{{ 'resting' if (persons_present or resting_recent) else 'vacant' }}{%- endif -%}
       - if:
           - condition: template
             value_template: "{{ not is_state(state_select, label) }}"
