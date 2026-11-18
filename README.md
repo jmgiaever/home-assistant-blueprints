@@ -21,7 +21,7 @@ delay M after the last such motion. The first bedroom motion after that brings t
 later; later bedroom motion never postpones it, and the next kitchen or living-room motion makes the cabin awake
 again. A motion sensor that lost its idle and stays `on` keeps the door free only while it keeps reporting
 motion, for at most M after its last report. When no tracked person has been on the site for the departure
-delay D, and nothing moved and nobody unlocked inside since, the door locks and the window ends at once. If
+delay D, and nothing moved and nobody unlocked inside since, the door locks and the window ends at once (with Departure lock on). If
 something did move or unlock, someone untracked is probably inside: then nothing keeps the door free longer
 than the vacancy delay V after the last motion. Only arrivals postpone the settle by P; departures, moves
 between zones on the site and GPS jumps shorter than D do not. Every delay can be changed in the automation's
@@ -59,14 +59,14 @@ overwritten; the lock holds one schedule.
 | Lock | lock, last-trigger sensor, auto-lock switch, passage-mode sensor | required | the TTLock entities of one lock |
 | Lock | last-operator sensor | none | only with a trusted-operator list |
 | Timers | vacancy helper, passage window helper | required | the two `input_datetime` helpers from step 1 |
-| Timers | Awake delay (M) / Vacancy delay (V) / Unlock delay (U) | 45 / 45 / 45 min | M while someone tracked is present; V once nobody is; U after an unlock (V once everyone tracked has left) |
+| Timers | Awake delay (M) / Vacancy delay (V) / Unlock delay (U) | 45 / 45 / 45 min | M while someone tracked is present; V once nobody has been present for D; U after an unlock (at most V once everyone tracked has left) |
 | Timers | Resting delay (R) / presence delay P | 15 / 20 min | R after the first bedroom motion; P after an arrival |
-| Departure | lock when everyone has left / Departure delay (D) | on / 5 min | 0 = at once |
 | Timers | armed seconds S | 30 s | re-armed only when a settle finds auto-lock disabled |
+| Departure | lock when everyone has left / Departure delay (D) | on / 5 min | 0 = at once |
 | Resting policy | lock the bolt | on | off leaves an unlocked door unlocked while the household is here but quiet |
 | Occupancy | activity motion sensors | none | living areas: keep the door free |
 | Occupancy | resting motion sensors | none | bedrooms: the first motion after living-area motion brings the settle forward to R minutes later; never keep the door free; recent bedroom motion marks the cabin as resting rather than vacant |
-| Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; an arrival postpones settling by P; when nobody has been present for D, the departure lock applies; presence marks resting; never keeps the door unlocked |
+| Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; an arrival after an absence of at least D postpones settling by P; when nobody has been present for D, the departure lock applies; presence marks resting; never keeps the door unlocked |
 | Occupancy | trusted operators | none | names as shown by the last-operator sensor; empty = anyone |
 | Night | lock at night / night time | off / 23:00 | also ends a window written before it (rounded down to the minute); a window written after it runs to 23:59 |
 | Safety | undo stale countdown / window | on / 90 s | |
