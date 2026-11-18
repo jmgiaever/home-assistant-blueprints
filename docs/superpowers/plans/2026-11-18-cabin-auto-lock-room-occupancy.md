@@ -19,7 +19,8 @@ reloads and exact wall-clock steps.
 
 **Tech Stack:**
 - HA blueprint YAML and Jinja.
-- `pytest-homeassistant-custom-component==0.13.375`, with `homeassistant` overridden to the cabin's 2026.11.1 (Task 1).
+- `pytest-homeassistant-custom-component==0.13.375`, which pins HA 2026.10.4 (Task 1; D94). The cabin runs 2026.11.1,
+  which the plugin cannot load; 2026.10.4 shares its `continue_on_error` script semantics (spec D94, §11.1).
 - uv, Python 3.14, ruff (F rules).
 - `scripts/mutation_check.py`.
 - The field tool in `scripts/cabin_field/`.
@@ -45,6 +46,11 @@ before their task.
   - `uv lock` on a scratch copy of `pyproject.toml` with 0.13.375 and `override-dependencies =
     ["homeassistant==2026.11.1"]` resolves (homeassistant 2026.11.1 in the lock).
   - Whether the suite passes on it is Task 1's first finding.
+  - **Found in the build (2026-11-18, plan revision 3):** it does not. Under 2026.11.1 the plugin cannot start (it
+    imports `respx`/`httpx` before HA's `httpx2` alias; past that, `_clear_logger_overwrites` is gone from HA). On
+    2026.10.4 the suite is 14 failed / 379 passed / 7 errors, all from one HA change that the cabin's 2026.11.1 shares
+    (spec D94). Joachim chose to fold the fix into W-5 (W-5 Q6, card decision 5): Task 1 pins 2026.10.4 and Task 1b
+    restores D29.
 - The suite has 393 tests at f7a2a50 (`uv run pytest --collect-only -q`).
 
 ## Global Constraints
@@ -158,7 +164,8 @@ the task that owns the code:
 
 | File | Change | Task |
 |---|---|---|
-| `pyproject.toml`, `uv.lock` | plugin 0.13.375 + override `homeassistant==2026.11.1` | 1 |
+| `pyproject.toml`, `uv.lock` | plugin 0.13.375 (HA 2026.10.4), no override | 1 |
+| `automation/cabin_auto_lock.yaml`, `tests/fakes.py`, `tests/test_00_harness.py`, `tests/test_12_window_failures.py` | D94: the two passage writes lose `continue_on_error`; `raise_on(error=)`; T122 replaces the old HA-fact pin; T119–T121 | 1b |
 | `tests/test_00_harness.py` | HA version pin; `report`, `restore_fresh`, `reload_automation`, `until` harness tests | 1, 2 |
 | `tests/conftest.py` | `HYTTA`, `BEDROOM2`, `hm`, `ticks`, `put`, `report`, `arrive`, `restore_fresh`, `reload_automation`, the `until` fixture; `policy(present=, initial=)`; the new default inputs | 2 |
 | `automation/cabin_auto_lock.yaml` | inputs and descriptions (2); H moves (3); lazy activity, t_B, label activity (4); R6 (5); *A* = V, cap, label departure clause (6); blueprint description (7) | 2–7 |
@@ -169,7 +176,7 @@ the task that owns the code:
 | `tests/test_18_room_interface.py` | T117 (inputs), T118 (README and description) | 2, 7 |
 | `tests/test_02_timer.py`, `test_05_settle.py`, `test_08_label.py`, `test_12_window_failures.py` | re-anchored (D76, D77, D78) | 3, 4 |
 | `README.md` | the rooms-and-departures paragraph, the input table | 7 |
-| `scripts/mutation_check.py` | `--only` (1); named killers, 50 new mutations, 2 re-anchored (8) | 1, 8 |
+| `scripts/mutation_check.py` | `--only` (1); 2 D94 mutations (1b); named killers, 50 new mutations, 2 re-anchored (8) | 1, 1b, 8 |
 | `tests/test_32_mutation_check.py` | new: the runner's verdict rules | 8 |
 | `scripts/cabin_field/fetch.py` | HTTPS base; `presence` kind (on-site flag only) | 9 |
 | `scripts/cabin_field/occupancy.py` | new: B26 metrics (a)–(e) | 9 |
@@ -194,70 +201,160 @@ the task that owns the code:
 
 ---
 
-### Task 1: Harness pin — HA 2026.11.1 (D88, m5)
+### Task 1: Harness pin — HA 2026.10.4 (D88 as amended by D94, m5)
 
-**Why:** D14 requires the cabin's version, and D78 relies on `last_reported` semantics verified in 2026.11.1's
-source. The bump goes first so that the existing suite is proved on it before any new test.
+**Why:** D14 requires the cabin's version (2026.11.1), but no `pytest-homeassistant-custom-component` release can
+load it (spec D94). 2026.10.4 (plugin 0.13.375) is the newest the plugin runs, and it shares 2026.11.1's
+`continue_on_error` script semantics (helpers/script.py 2026.10.4:1096–1101, 2026.11.1:1101–1106), which D94 rests
+on. D78's `last_reported` semantics read the same in 2026.8.3 and 2026.11.1 (review, Task 1 section), so also in
+2026.10.4. **The live version stays 2026.11.1**; Task 12's version check is unchanged.
 
 **Files:**
 - Modify: `pyproject.toml`, `uv.lock`, `scripts/mutation_check.py` (the `--only` filter, Step 5)
 - Test: `tests/test_00_harness.py`
 
-**Interfaces:** Produces: the environment every later task runs in, and `mutation_check.py --only NAME`, which Task 8
-keeps.
+**Interfaces:** Produces: the environment every later task runs in, and `mutation_check.py --only NAME`, which Tasks
+1b and 8 use.
 
 - [ ] **Step 1: Write the failing test** (append to `tests/test_00_harness.py`):
 
 ```python
-def test_harness_runs_the_cabins_ha_version() -> None:
-    """D88: the harness pins the cabin's HA (2026.11.1), whose last_reported semantics D78 relies on."""
+def test_harness_runs_ha_2026_10_4() -> None:
+    """D88/D94: the harness runs HA 2026.10.4, the newest the test plugin loads. The cabin runs 2026.11.1, which
+    shares 2026.10's continue_on_error script semantics (spec D94); the plugin cannot load 2026.11.1."""
     from homeassistant.const import __version__
-    assert __version__ == "2026.11.1"
+    assert __version__ == "2026.10.4"
 ```
 
-- [ ] **Step 2: Run it.** `uv run pytest tests/test_00_harness.py::test_harness_runs_the_cabins_ha_version -q`.
-  Expected: FAIL, `'2026.8.3' == '2026.11.1'`.
-- [ ] **Step 3: Bump.** In `pyproject.toml`:
-  - set `"pytest-homeassistant-custom-component==0.13.375"`;
-  - under `[tool.uv]`, add `override-dependencies = ["homeassistant==2026.11.1"]`.
-
-  Then run `uv lock && uv sync`.
-  `grep -A1 '^name = "homeassistant"$' uv.lock` must show `version = "2026.11.1"`.
-- [ ] **Step 4: Run the test, then the whole suite.**
-  - `uv run pytest tests/test_00_harness.py -q`: all pass.
-  - `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run pytest -q`. Expected: `394 passed`.
+- [ ] **Step 2: Run it.** `uv run pytest tests/test_00_harness.py::test_harness_runs_ha_2026_10_4 -q`.
+  Expected: FAIL, `'2026.8.3' == '2026.10.4'`.
+- [ ] **Step 3: Bump.** In `pyproject.toml` set `"pytest-homeassistant-custom-component==0.13.375"`, with **no**
+  `override-dependencies`. Then `uv lock && uv sync`. `grep -A1 '^name = "homeassistant"$' uv.lock` must show
+  `version = "2026.10.4"`.
+- [ ] **Step 4: Run the test, then the whole suite** (in the background: six tests hang until the 120 s timeout).
+  - `uv run pytest tests/test_00_harness.py::test_harness_runs_ha_2026_10_4 -q`: passes.
+  - `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run pytest -q -rfE`. Expected: `14 failed, 380 passed,
+    7 errors` — exactly these 14 (the 7 errors are lingering-task teardowns of the 7 marked †):
+    `test_00_harness.py::test_harness_a_raising_service_aborts_the_run_and_the_next_run_completes`;
+    `test_07_stale_countdown.py::test_t34_no_unlock_when_the_arrival_window_failed` †;
+    `test_11_day_window.py::` `test_t42_r0_never_writes_not_even_to_repair_a_failed_arrival_write` †,
+    `test_t43_an_unlock_writes_a_new_window_when_w_has_passed` †,
+    `test_t50b_a_settled_cabin_whose_clear_raised_gets_no_renewal`,
+    `test_t53_no_renewal_once_todays_night_time_has_passed`;
+    `test_12_window_failures.py::` `test_t31_a_raising_arrival_write_is_repaired_by_the_tick_with_a_notification`,
+    `test_t31_the_dismiss_runs_when_an_unlock_repairs_the_window` †,
+    `test_t34_r5_stays_silent_after_a_raising_arrival_write` †,
+    `test_t32_a_persistently_raising_clear_is_reported_after_five_minutes`,
+    `test_t55_a_stuck_clear_pushes_the_notify_actions_once`,
+    `test_t56_an_arrival_failure_is_reported_only_while_occupied` †,
+    `test_t57_a_stuck_boot_clear_is_reported`,
+    `test_t58_the_stuck_clear_push_happens_once_however_late_the_tick_runs` †.
+    This is Task 1b's RED. Any other failure: stop and report it verbatim; do not touch the blueprint in this task.
   - `uv run ruff check .`: clean.
+- [ ] **Step 5: Add the `--only` filter** (review m5) to `scripts/mutation_check.py`: `argparse`, with `--only` taking
+  the action `append`. When it is given, `main()` runs only the entries whose name is in the list, and errors if a
+  name matches none. Without flags it behaves as before. **Do not run mutants in this task:** with 14 red tests every
+  mutant would count as killed. Task 1b runs the m5 check once the suite is green. Check the filter only for its
+  error path: `uv run python scripts/mutation_check.py --only "no such mutation"` exits non-zero and names it.
+- [ ] **Step 6: Commit.**
 
-  If anything else fails, stop and report the failures verbatim; do not touch the blueprint in this task.
+```bash
+git add pyproject.toml uv.lock tests/test_00_harness.py scripts/mutation_check.py
+git commit -m "test(harness): pin HA 2026.10.4 (plugin 0.13.375), the newest the plugin loads; mutation --only (W-5 D88/D94) — 14 known reds are Task 1b's RED"
+```
 
-  **Contingency (red on 2026.11.1):** if the failures come from the plugin's helpers on the overridden HA, rather
-  than from blueprint behaviour, stop. The orchestrator then asks Joachim to pick one:
-  1. **(Recommended)** Fall back to 2026.10.4 (plugin 0.13.375 without the override) and go on. Note it in the
-     branch report, and move to 2026.11.x when the plugin releases support for it. Every HA feature the new rules
-     rely on reads the same in 2026.8.3 and 2026.11.1 (review, Task 1 section).
-  2. Wait for a plugin release that supports 2026.11.x before building.
-  3. Keep today's 2026.8.3.
+---
 
-  Do not start Task 2 before his answer. On option 1, Step 1's test asserts `2026.10.4`.
-- [ ] **Step 5: Show that the override keeps the harness sharp** (review m5). A green suite proves that nothing
-  broke loudly. Timer-driven mutants must still die. Add a `--only NAME` filter to `scripts/mutation_check.py`:
-  `argparse`, with `--only` taking the action `append`. When it is given, `main()` runs only the entries whose name
-  is in the list, and errors if a name matches none. Then run:
+### Task 1b: D94 — a raising passage write ends the run again (D29 under HA ≥ 2026.10)
+
+**Why:** spec D94 and §11.1. Since HA 2026.10 a plain `Exception` from a `continue_on_error` call is continued past,
+so a raising clear forgets *W* (no retry, the window stays on, the stuck-clear notice is lost) and a raising arrival
+write runs the label and the notices early. Dropping `continue_on_error` from the two `configure_passage_mode` calls
+restores amendment 1's "a raising write ends the run". Checked in a scratch copy before this plan revision: the
+suite is then `1 failed, 392 passed` on 2026.10.4, the one failure being the harness pin of the old HA fact.
+
+**Files:**
+- Modify: `automation/cabin_auto_lock.yaml` (two lines), `tests/fakes.py` (`raise_on(…, error=)`),
+  `tests/test_00_harness.py` (T122 replaces the old pin), `tests/test_12_window_failures.py` (T119–T121),
+  `scripts/mutation_check.py` (two entries)
+
+**Interfaces:**
+- Consumes: Task 1's environment and `--only`.
+- Produces: `FakeTTLock.raise_on(service: str, times: int = 1, error: type[Exception] = RequestFailed)`; the two D94
+  mutation entries, named in Task 8.
+
+**Binding:** the six † tests and the other seven blueprint tests from Task 1 Step 4 are **not edited**; they go
+green from the blueprint change alone. The only assertion change is `test_00`'s old pin, which pins an HA fact (its
+own probe automation, no blueprint) that 2026.10 changed; T122 replaces it. If any other existing test needs an edit
+to pass, stop and report.
+
+- [ ] **Step 1: Write the tests.**
+  - `tests/fakes.py`: `raise_on` gains `error: type[Exception] = RequestFailed`; `_accept` raises
+    `error(<the -3002 message>)`. Existing calls are unchanged.
+  - `tests/test_00_harness.py`: delete `test_harness_a_raising_service_aborts_the_run_and_the_next_run_completes`
+    and add **T122** `test_harness_a_raising_service_ends_the_run_only_without_continue_on_error` with the same probe
+    automation shape, run twice: with `continue_on_error: True` on the raising `ttlock.configure_passage_mode` step,
+    the run continues and the following `lock.lock` runs (calls end with `lock.lock`, the lock reads `locked`);
+    without it, the run ends at the raise (calls are only the raising write, the lock stays `unlocked`, the log has
+    "Unexpected error while executing automation"), and the next run completes. Docstring: spec D94, script.py lines.
+  - `tests/test_12_window_failures.py`, from the spec's §7 rows:
+    - **T119** `test_t119_a_home_assistant_error_at_the_arrival_write_ends_the_run`: as T31's first half with
+      `raise_on(..., error=HomeAssistantError)`: one write, *W* = 23:59 recorded, sensor `off`, no notice, label still
+      `vacant` (deferred); the next tick ≥ 30 s later raises the arrival-window notice and repairs the window.
+    - **T120** `test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried`: as T32 with
+      `error=HomeAssistantError`: `VACATE` at the settle (the bolt locked), *W* kept; the 15:10 tick raises "could not
+      end the passage window" with one push; the clear that succeeds forgets *W* and dismisses the notice.
+    - **T121** `test_t121_a_clear_that_raises_while_the_window_is_already_off`: the passage sensor reads `off`
+      before the settle (the lock's own schedule ended it, or the clear took effect before the raise); the clear
+      raises once → *W* kept after that run; the next tick ends the window and forgets *W*; no stuck-clear notice.
+      If the blueprint never calls the clear while the sensor reads `off`, pin what it does instead (that *W* ends
+      up forgotten and no notice is raised) and say so in the report.
+- [ ] **Step 2: Run them.** `uv run pytest tests/test_00_harness.py tests/test_12_window_failures.py -q -k "t119 or
+  t120 or t121 or t122"` (in the background; a failing one may hang for 120 s). Expected: T119, T120 and T121 FAIL
+  (hang or assertion) on the current blueprint; T122 PASSES at once (it pins HA, not the blueprint; its mutation
+  proof is that the deleted test it replaces failed in Task 1).
+- [ ] **Step 3: Implement.** In `automation/cabin_auto_lock.yaml` delete the `continue_on_error: true` line of the
+  arrival write (`ttlock.configure_passage_mode` with `enabled: true`, before the `wait_template` on `'on'`) and of
+  the settle's clear (`enabled: false`, before the `wait_template` on `'off'`). Add one comment at each: "no
+  continue_on_error: a raising write must end the run (D29, D94)". Change nothing else.
+- [ ] **Step 4: Run the window modules, then the suite.**
+  - `uv run pytest tests/test_00_harness.py tests/test_07_stale_countdown.py tests/test_10_window.py
+    tests/test_11_day_window.py tests/test_12_window_failures.py -q`: all pass, no lingering-task error.
+  - `git diff HEAD -- tests/test_07_stale_countdown.py tests/test_11_day_window.py` is empty, and in
+    `tests/test_12_window_failures.py` the diff only adds T119–T121.
+  - `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run pytest -q`. Expected: `397 passed` (394 − the old pin
+    + T122 + T119–T121). `uv run ruff check .`: clean.
+- [ ] **Step 5: Mutations** (two new entries in the existing `(name, anchor, replacement)` form; Task 8 names their
+  killers):
+
+```python
+    # ---- D94: a raising passage write ends the run (2026-11-17 spec D94) ----
+    ("D94: the clear keeps continue_on_error",
+     "                  enabled: false\n              - wait_template: \"{{ is_state(passage_mode_sensor, 'off') }}\"",
+     "                  enabled: false\n                continue_on_error: true\n              - wait_template: \"{{ is_state(passage_mode_sensor, 'off') }}\""),
+    ("D94: the arrival write keeps continue_on_error",
+     "            - \"{{ today_key }}\"\n      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\"",
+     "            - \"{{ today_key }}\"\n        continue_on_error: true\n      - wait_template: \"{{ is_state(passage_mode_sensor, 'on') }}\""),
+```
+
+  If Step 3's comment lines sit between these anchors' lines, extend the anchors to include them; each anchor must
+  match exactly once. Then, with the suite green, run the m5 check and the two new ones:
 
 ```bash
 flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_check.py \
   --only "drop the now >= H check" \
   --only "replace max with assignment in R0" \
-  --only "renew or repair after the cabin settled"
+  --only "renew or repair after the cabin settled" \
+  --only "D94: the clear keeps continue_on_error" \
+  --only "D94: the arrival write keeps continue_on_error"
 ```
 
-  Expected: three `killed` lines and `all 3 mutations killed`. A `SURVIVED` line here means the overridden HA no
-  longer fires a timer the tests rely on. Stop and report it, as under the contingency.
-- [ ] **Step 6: Commit.**
+  Expected: five `killed` lines and `all 5 mutations killed`. A `SURVIVED` line: stop and report.
+- [ ] **Step 6: Commit.** The message names the single assertion change (the old HA-fact pin → T122) and why.
 
 ```bash
-git add pyproject.toml uv.lock tests/test_00_harness.py scripts/mutation_check.py
-git commit -m "test(harness): pin HA 2026.11.1 (plugin 0.13.375 + override), the cabin's version; mutation --only (W-5 D88)"
+git add automation/cabin_auto_lock.yaml tests/fakes.py tests/test_00_harness.py tests/test_12_window_failures.py scripts/mutation_check.py
+git commit -m "fix(cabin-auto-lock): a raising passage write ends the run again under HA >= 2026.10 (W-5 D94, D29 restored)"
 ```
 
 ---
@@ -456,7 +553,7 @@ def test_t117_resting_lock_bolt_off_names_its_cost() -> None:
 
   Then add the five `!input` variables after `motion_delay: !input motion_delay` in `variables:`.
 - [ ] **Step 5: Run the tests, then the full suite.** The two modules pass. The full suite (under `flock`) gives
-  `406 passed` (394 + 4 harness + 5 parametrized T117 delays + 3 other T117). Ruff is clean.
+  `409 passed` (397 after Task 1b + 4 harness + 5 parametrized T117 delays + 3 other T117). Ruff is clean.
 - [ ] **Step 6: Commit.**
 
 ```bash
@@ -1934,8 +2031,8 @@ def judge(name: str, killers: list[str], rc: int | None, output: str) -> tuple[s
   "require the home state for a presence push (ignore nested zones)" keeps its anchor (`'zone.home' in (trigger.`),
   which is now in `arrival_push`. It names no killer, so the whole suite runs; the re-anchored nested-zone arrival
   test should be the one printed.
-- [ ] **Step 5: Append the W-5 block** (50 entries). It has 48 rows from the spec plus the plan's RF1 and T88f
-  guards, with I2's two corrections:
+- [ ] **Step 5: Append the W-5 block** (50 entries). It has 46 rows from the spec plus the plan's RF1 and T88f
+  guards, with I2's two corrections (50 = 46 + RF1 + T88f + the 2 new below; review n3 corrected "48 rows"):
   - "departure_delay 0 rejected by the selector" is now killed by T117;
   - two entries are new: "treated as at least 1" (T113, behavioural) and "drop the 1 s tolerance" (T91b, review m4).
 
@@ -2148,7 +2245,23 @@ def judge(name: str, killers: list[str], rc: int | None, output: str) -> tuple[s
   - "R6 counts only the state `home` as present" is the existing "count only the home state as present", which names
     no killer. T100 now kills it too.
   - RF5's guard is "R6 ignores presence", which names both T97 and RF5.
-- [ ] **Step 6: Run the unit test, then the battery** in the background (104 mutations):
+  Also give Task 1b's two D94 entries their named killers (append the fourth field):
+  - "D94: the clear keeps continue_on_error" → `tests/test_11_day_window.py::test_t50b_a_settled_cabin_whose_clear_raised_gets_no_renewal`,
+    `tests/test_12_window_failures.py::test_t32_a_persistently_raising_clear_is_reported_after_five_minutes`,
+    `tests/test_12_window_failures.py::test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried`;
+  - "D94: the arrival write keeps continue_on_error" →
+    `tests/test_12_window_failures.py::test_t31_a_raising_arrival_write_is_repaired_by_the_tick_with_a_notification`,
+    `tests/test_12_window_failures.py::test_t119_a_home_assistant_error_at_the_arrival_write_ends_the_run`.
+
+  **Carried from re-review 3cccfaa (checked against the code in the build's pre-flight; both hold):**
+  - **n1:** an unnamed entry runs the whole suite with `-x`; a mutant killed only by the `policy` fixture's teardown
+    asserts (`tests/conftest.py` 235–236: the D32 disarm and the D43/D46 live writes) shows as an ERROR row, which
+    `judge()` would call ERRORED. Count a teardown error whose `E   AssertionError:` line (in the ERRORS section; the
+    `-rfE` summary row is cut to the terminal width) carries either of those two messages as a kill, and add a SAMPLE
+    row with that real output shape to `tests/test_32_mutation_check.py`.
+  - **n2:** before the unnamed entries, run the whole suite once on the real blueprint and require it green
+    (`BASELINE RED` otherwise), so one red test cannot count as 52 kills.
+- [ ] **Step 6: Run the unit test, then the battery** in the background (106 mutations):
 
 ```bash
 uv run pytest tests/test_32_mutation_check.py -q
@@ -2158,9 +2271,9 @@ flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_c
   Expected:
   - the unit test passes;
   - no `BASELINE RED`, `ANCHOR`, `SURVIVED`, `ERRORED` or `TIMEOUT` line;
-  - 52 `killed … by tests/…` lines that name their killers, plus 52 that name the first failing test of the whole
-    suite;
-  - the last line `all 104 mutations killed`.
+  - 54 `killed … by tests/…` lines that name their killers (50 W-5 + 2 re-anchored + 2 D94), plus 52 that name the
+    first failing test of the whole suite;
+  - the last line `all 106 mutations killed`.
 
   If a problem line appears:
   - **SURVIVED:** the named test is missing or too weak. Strengthen it: red against the mutant first (re-run with
@@ -2175,7 +2288,7 @@ flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_c
 
 ```bash
 git add scripts/mutation_check.py tests/test_32_mutation_check.py
-git commit -m "test(cabin-auto-lock): W-5 mutation battery with named killers — 50 new, 2 re-anchored, all 104 killed"
+git commit -m "test(cabin-auto-lock): W-5 mutation battery with named killers — 50 new, 2 re-anchored, 2 D94 named, all 106 killed"
 ```
 
 ---
@@ -2468,7 +2581,7 @@ and commit:
 | D92 amended decisions | 7 | README and description |
 | D93, V22 gate | 11 | B19 before Task 12 |
 | §6 interface | 2, 7 | inputs, descriptions, README; T117, T118 |
-| §7 tests and mutations | 3–8 | T80–T116, RF1–RF5; `scripts/mutation_check.py` (104, each new one with a named killer) |
+| §7 tests and mutations | 3–8 | T80–T116, RF1–RF5; `scripts/mutation_check.py` (106, each new one with a named killer) |
 | §8 deploy and acceptance | 11–13 | B19–B26 |
 | a3f0007 P1, P2, P3 | 6, 4, 5–6 | T111's H 16:03:32; `>= 5` and T88c/T88f; T115, T116 and the K24 note |
 | W-6 P4 | 2, 3, 7 | T80b; the M description and README warning |
@@ -2498,3 +2611,13 @@ All 9 findings are accepted; none is pushed back.
 | **m5** show that the override keeps the harness sharp | accepted | Task 1 Step 5: `--only` added to the runner; three timer-driven existing mutants must die on 2026.11.1 |
 | **m6** spec §7's "Joachim home by default" premise is wrong | accepted; recorded here only, the approved spec is not edited | Global Constraints, test harness |
 | Orchestrator: Task 1 contingency | added | Task 1 Step 4: if red for harness reasons, stop; Joachim picks 1 (recommended) fall back to 2026.10.4 and go on, 2 wait for a plugin release, 3 keep 2026.8.3 |
+
+## Plan revision 3, 2026-11-18 (build finding; W-5 Q6 "Fold the fix into W-5"; spec D94 at e285f8d)
+
+| Change | Where | Why |
+|---|---|---|
+| The harness pins HA 2026.10.4 (plugin 0.13.375, no override), not 2026.11.1 | Task 1, Tech Stack, file table | The plugin cannot load 2026.11.1 (`httpx2` alias, then a removed HA helper); 2026.10.4 shares the cabin's `continue_on_error` semantics (D94). The live version stays 2026.11.1 (Task 12 unchanged) |
+| Task 1 no longer runs the m5 mutants | Task 1 Step 5 → Task 1b Step 5 | On 2026.10.4 the suite is red on 14 known tests until Task 1b, and a red suite kills every mutant |
+| New Task 1b: the two passage writes lose `continue_on_error`; T119–T122; two mutations | Task 1b | Spec D94: restores D29 (a raising write ends the run). The 13 blueprint tests that fail on 2026.10.4 go green unedited; the HA-fact pin in `test_00` is replaced by T122 |
+| Counts: Task 2 `409 passed`; Task 8 106 mutations (54 named + 52 whole-suite); "48 rows" → 46 (n3); n1/n2 written into Task 8 | Tasks 2, 8, coverage map | Follows from Task 1b; n1–n3 from re-review 3cccfaa, checked against the code in the build's pre-flight |
+| The brief's A2 ("adapt the 6 hang-only tests") needs no harness change | Task 1b Binding | They hang only because the run now continues into a 10 s wait under the frozen clock; once the write ends the run again they pass unmodified (checked: full suite on 2026.10.4 with the fix, no harness change) |
