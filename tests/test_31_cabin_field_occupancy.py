@@ -205,3 +205,29 @@ def test_e_a_later_h_is_not_a_shortening() -> None:
     h = [(utc(17, 0, 0, 1), "2026-10-17 22:00:00"), (utc(17, 22, 0, 1), "2026-10-18 00:00:00")]
     r = occupancy.analyse(base([], bedroom=[(utc(17, 22, 0), "on")], h=h), pres([]))
     assert r["e_shortenings"] == []
+
+
+def test_c_open_departure_runs_to_end_and_is_flagged() -> None:
+    p = pres([(utc(17, 12, 0), False)])
+    r = occupancy.analyse(base([]), p, end=t(18, 0))
+    assert r["c_free_while_away_s"][0]["seconds"] == 6 * 3600 and r["c_free_while_away_s"][0]["open"] is True
+    assert r["b_departures"][0]["open"] is True
+
+
+def test_c_open_departure_without_end_is_a_lower_bound() -> None:
+    r = occupancy.analyse(base([]), pres([(utc(17, 12, 0), False)]))
+    assert r["c_free_while_away_s"][0]["seconds"] == 0 and r["c_free_while_away_s"][0]["open"] is True
+
+
+def test_c_a_departure_with_a_return_is_not_open() -> None:
+    r = occupancy.analyse(base([]), pres([(utc(17, 12, 0), False), (utc(17, 13, 0), True)]), end=t(18, 0))
+    assert r["c_free_while_away_s"][0]["open"] is False and r["b_departures"][0]["open"] is False
+
+
+def test_b_evidence_exactly_at_the_bound_counts_without_a_return() -> None:
+    p = pres([(utc(17, 12, 0), False)])
+    r = occupancy.analyse(base([], lock=[(utc(17, 11, 0), "locked"), (utc(17, 15, 0), "unlocked")]), p, end=t(15, 0))
+    assert r["b_departures"][0]["cause"] == "unlock"
+    p = pres([(utc(17, 12, 0), False), (utc(17, 15, 0), True)])
+    r = occupancy.analyse(base([], lock=[(utc(17, 11, 0), "locked"), (utc(17, 15, 0), "unlocked")]), p)
+    assert r["b_departures"][0]["cause"] is None

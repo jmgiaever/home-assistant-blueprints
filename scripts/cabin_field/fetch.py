@@ -69,7 +69,7 @@ def presence(start: str, end: str) -> list[list[dict]]:
     with urllib.request.urlopen(req, timeout=120) as r:
         raw = json.load(r)
     return [[{"entity_id": x["entity_id"], "state": x["state"], "last_changed": x["last_changed"],
-              "on_site": x["state"] == "home" or "zone.home" in (x.get("attributes") or {}).get("in_zones", [])}
+              "on_site": x["state"] == "home" or "zone.home" in ((x.get("attributes") or {}).get("in_zones") or [])}
              for x in series] for series in raw]
 
 
