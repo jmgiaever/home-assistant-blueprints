@@ -3,6 +3,7 @@
 
     uv run python scripts/cabin_field/fetch.py history OUT.json START END
     uv run python scripts/cabin_field/fetch.py records OUT.json START END
+    uv run python scripts/cabin_field/fetch.py presence OUT.json START END
 
 START and END are ISO times with an offset (2026-10-17T00:00:00+02:00).
 history: the recorder (REST /api/history/period, every state change) for the entities below, states only
@@ -10,6 +11,9 @@ history: the recorder (REST /api/history/period, every state change) for the ent
 records: the lock's own records (ttlock.list_records, page size 200). This is one cloud call: never run it more
 often than every 190 s. Only record_type, success, lock_date and server_date are kept (the analysis reads the first
 three, and server_date checks the lock's clock), so no passcode or user name is written or printed.
+presence: the history of the person entities WITH attributes (HA keeps the in_zones list there), reduced at once to
+{entity_id, state, last_changed, on_site}; on_site = state is home or zone.home is in in_zones. No coordinate,
+accuracy or other attribute is kept, written or printed.
 The HA token is read from ~/.config/hass-lav918-token and never printed.
 """
 
@@ -21,7 +25,8 @@ import sys
 import urllib.parse
 import urllib.request
 
-HA = "http://192.168.254.254:8123"
+HA = "https://lav918-1.kgv14.dev"      # :8123 times out from the laptop
+PERSONS = ["person.lav918", "person.lukas_alexander"]
 LOCK = "lock.joachim_cabin"
 KEEP = ("record_type", "success", "lock_date", "server_date")
 ENTITIES = [
@@ -56,6 +61,18 @@ def history(start: str, end: str) -> list:
         return json.load(r)
 
 
+def presence(start: str, end: str) -> list[list[dict]]:
+    query = urllib.parse.urlencode({"filter_entity_id": ",".join(PERSONS), "end_time": end,
+                                    "significant_changes_only": "0"})
+    req = urllib.request.Request(f"{HA}/api/history/period/{urllib.parse.quote(start)}?{query}",
+                                 headers={"Authorization": f"Bearer {_token()}"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        raw = json.load(r)
+    return [[{"entity_id": x["entity_id"], "state": x["state"], "last_changed": x["last_changed"],
+              "on_site": x["state"] == "home" or "zone.home" in (x.get("attributes") or {}).get("in_zones", [])}
+             for x in series] for series in raw]
+
+
 def redact(recs: list) -> list:
     """Replace every passcode by "<redacted>": the lock's records carry them in clear text."""
     for rec in recs:
@@ -78,12 +95,12 @@ def records(start: str, end: str) -> list:
 
 def main() -> int:
     kind, out, start, end = sys.argv[1:5]
-    if kind not in ("history", "records"):
+    if kind not in ("history", "records", "presence"):
         print(__doc__, file=sys.stderr)
         return 2
-    data = history(start, end) if kind == "history" else records(start, end)
+    data = {"history": history, "records": records, "presence": presence}[kind](start, end)
     json.dump(data, open(out, "w"), indent=1)
-    print(f"{kind}: {len(data)} {'series' if kind == 'history' else 'records'} → {out}")
+    print(f"{kind}: {len(data)} {'records' if kind == 'records' else 'series'} → {out}")
     return 0
 
 
