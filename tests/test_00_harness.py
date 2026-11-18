@@ -1,9 +1,14 @@
 """The harness itself: blueprint loads, automation is on, fake services are wired, raise semantics pinned."""
 
+import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 
-from .conftest import AUTOMATION, HELPER, PASSAGE_HELPER, STATE, w_is_none
+from .conftest import (
+    AUTOMATION, HELPER, HYTTA, JOACHIM, KITCHEN, LIVING, LOCK_CALL, PASSAGE_HELPER, STATE, at, helper_ts, hm, put,
+    reload_automation, report, restore_fresh, set_helper, w_is_none,
+)
 from .fakes import LOCK, PASSAGE, SWITCH, FakeTTLock
 
 
@@ -161,3 +166,49 @@ def test_harness_runs_ha_2026_10_4() -> None:
     shares 2026.10's continue_on_error script semantics (spec D94); the plugin cannot load 2026.11.1."""
     from homeassistant.const import __version__
     assert __version__ == "2026.10.4"
+
+
+async def test_report_moves_last_reported_only_and_fires_no_trigger(hass, fake: FakeTTLock, policy, clock) -> None:
+    await policy()
+    await put(hass, KITCHEN, "on")
+    # HA updates the State object in place on a same-state write (core.py, review I1): keep the values, not the object
+    s = hass.states.get(KITCHEN)
+    lc0, lr0, h = s.last_changed, s.last_reported, helper_ts(hass)
+    await clock(30, step=30)
+    await report(hass, KITCHEN)
+    after = hass.states.get(KITCHEN)
+    assert after.last_changed == lc0
+    assert (after.last_reported - lr0).total_seconds() == pytest.approx(30, abs=0.01)
+    assert helper_ts(hass) == h                           # no trigger, so no push
+
+
+async def test_restore_fresh_has_last_reported_equal_to_last_changed(hass, fake: FakeTTLock, policy, clock) -> None:
+    await policy(initial={LIVING: "on"})
+    await clock(30, step=30)
+    restore_fresh(hass, LIVING, "on")
+    s = hass.states.get(LIVING)
+    assert s.state == "on" and s.last_reported == s.last_changed == dt_util.utcnow()
+
+
+async def test_reload_automation_recreates_the_automation(hass, fake: FakeTTLock, policy, clock) -> None:
+    await policy()
+    before = hass.states.get(AUTOMATION).last_changed
+    await clock(60, step=60)
+    await reload_automation(hass)
+    after = hass.states.get(AUTOMATION)
+    assert after.state == "on" and after.last_changed > before
+
+
+async def test_until_lands_exactly_and_fires_timers(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    freezer.move_to(at(10, 30))
+    await policy(present=(JOACHIM,), **HYTTA)
+    await until(10, 35)
+    assert dt_util.utcnow().timestamp() == hm(10, 35)
+    fake.set_lock_state("unlocked")                       # an occupied door (its unlock push is overwritten next)
+    await hass.async_block_till_done()
+    await set_helper(hass, hm(10, 40, 7))
+    fake.reset_calls()
+    await until(10, 40, 6)
+    assert fake.calls == []
+    await until(10, 40, 7)                                # the vacancy_time trigger fires at H exactly
+    assert LOCK_CALL in fake.calls

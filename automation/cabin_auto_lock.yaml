@@ -92,9 +92,43 @@ blueprint:
               filter:
                 - domain: input_datetime
         motion_delay:
-          name: Motion delay (M)
-          description: Minutes without living-area motion before the door settles.
+          name: Awake delay (M)
+          description: >-
+            Minutes the door stays free after the last kitchen or living-room motion while someone tracked is present. Values below about 75 min risk locking the door on someone who sits still: a motion sensor can stay silent for up to an hour while a person lies still a few metres away.
           default: 45
+          selector:
+            number:
+              min: 1
+              max: 720
+              unit_of_measurement: min
+              mode: box
+        vacancy_delay:
+          name: Vacancy delay (V)
+          description: >-
+            Minutes the door stays free after the last motion or unlock once nobody tracked has been present for the departure delay. Nothing keeps the door free longer then.
+          default: 45
+          selector:
+            number:
+              min: 1
+              max: 720
+              unit_of_measurement: min
+              mode: box
+        unlock_delay:
+          name: Unlock delay (U)
+          description: >-
+            Minutes an unlock keeps the door free when nothing moves after it.
+          default: 45
+          selector:
+            number:
+              min: 1
+              max: 720
+              unit_of_measurement: min
+              mode: box
+        resting_delay:
+          name: Resting delay (R)
+          description: >-
+            Minutes after the first bedroom motion (after kitchen or living-room motion) before the door settles. Bedroom motion can only bring the settle earlier, never later.
+          default: 15
           selector:
             number:
               min: 1
@@ -103,7 +137,9 @@ blueprint:
               mode: box
         presence_delay:
           name: Presence delay (P)
-          description: Minutes after a presence change before the door may settle.
+          description: >-
+            Minutes an arrival on the site keeps the door free. Departures, moves between zones inside the home
+            zone and returns within the departure delay postpone nothing.
           default: 20
           selector:
             number:
@@ -128,10 +164,38 @@ blueprint:
       input:
         resting_lock_bolt:
           name: Lock the bolt when resting
-          description: "Off leaves an unlocked door unlocked while the household is here but quiet: no window, and no countdown until the next unlock."
+          description: >-
+            Off leaves an unlocked door unlocked while the household is here but quiet: no window, and no
+            countdown until the next unlock. Off also means a phone left at the cabin, or a bedroom sensor stuck
+            on, keeps the door free indefinitely.
           default: true
           selector:
             boolean: {}
+    departure:
+      name: Departure
+      icon: mdi:home-export-outline
+      input:
+        departure_lock:
+          name: Lock when everyone has left
+          description: >-
+            When no tracked person has been on the site for the departure delay, and nothing moved and nobody
+            unlocked inside since, lock the door and end the window at once. If something moved or unlocked, the
+            vacancy delay applies instead.
+          default: true
+          selector:
+            boolean: {}
+        departure_delay:
+          name: Departure delay (D)
+          description: >-
+            Minutes nobody tracked must be present before the departure lock. 0 locks at once, also on a GPS jump
+            out of the zone.
+          default: 5
+          selector:
+            number:
+              min: 0
+              max: 60
+              unit_of_measurement: min
+              mode: box
     occupancy:
       name: Occupancy sources
       icon: mdi:motion-sensor
@@ -150,7 +214,10 @@ blueprint:
                     - occupancy
         resting_sensors:
           name: Resting motion sensors
-          description: Bedroom sensors. Motion here never keeps the door free; it only marks the cabin as resting rather than vacant.
+          description: >-
+            Bedroom sensors. The first bedroom motion after kitchen or living-room motion brings the settle
+            forward to R minutes later; bedroom motion never keeps the door free. Recent bedroom motion marks the
+            cabin as resting rather than vacant.
           default: []
           selector:
             entity:
@@ -164,9 +231,9 @@ blueprint:
           name: Presence
           description: >-
             Persons or device trackers. Present = "home" or any zone inside the home zone (HA lists it
-            in the in_zones attribute). A presence change that starts or ends on the site postpones
-            settling by P; presence marks the cabin as resting rather than vacant. Never keeps the door
-            unlocked.
+            in the in_zones attribute). An arrival postpones settling by P. When nobody has been present for
+            the departure delay, the departure lock applies. Presence marks the cabin as resting rather than
+            vacant.
           default: []
           selector:
             entity:
@@ -304,6 +371,11 @@ variables:
   vacancy_helper: !input vacancy_helper
   passage_helper: !input passage_helper
   motion_delay: !input motion_delay
+  vacancy_delay: !input vacancy_delay
+  unlock_delay: !input unlock_delay
+  resting_delay: !input resting_delay
+  departure_lock: !input departure_lock
+  departure_delay: !input departure_delay
   presence_delay: !input presence_delay
   armed_seconds: !input armed_seconds
   resting_lock_bolt: !input resting_lock_bolt
