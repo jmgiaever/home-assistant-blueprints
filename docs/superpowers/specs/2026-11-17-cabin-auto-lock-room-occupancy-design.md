@@ -12,6 +12,11 @@ are folded in:
 **Q4 answered (2026-11-18):** option 1, "Lock 5 min after leaving", so D = 5 min and D80 stands as written. The pre-deploy walk test V22 is a gate (D93).
 W-6's journal checks V27/V28 are answered with no counter-example (§12).
 
+**D94 (2026-11-18, found in the build, Joachim's W-5 Q6 answer "Fold the fix into W-5", card decision 5):** since HA
+2026.10 a raising TTLock write no longer ends the run under `continue_on_error`, which broke D29 on the cabin's live
+2026.11.1; the two `configure_passage_mode` calls drop `continue_on_error` so a raising write ends the run again
+(§11.1). The harness runs HA 2026.10.4 (D88 as amended by D94).
+
 **Amends** `docs/superpowers/specs/2026-10-15-cabin-auto-lock-day-window-design.md` (*amendment 2*). Amendment 2
 amends amendment 1 (`2026-09-23-…-passage-window-design.md`), which amends the base spec
 (`2026-09-16-cabin-auto-lock-design.md`). Where this document is silent, the earlier ones stand, except for the
@@ -428,6 +433,10 @@ says otherwise. Every time is local, Wednesday. 5-minute ticks fall on :00, :05,
 | T112 | departure confirmed (Joachim left 13:00, Lukas untracked moved at 13:02 so R6 is cancelled): a living sensor stuck `on` with its last report 14:10:00 → active until 14:55:00 (V), not 16:10:00 |
 | T114 | a flip with motion inside (review N3): Joachim `home → not_home` 14:04:00, kitchen on 14:04:30, off 14:05:02, `not_home → home` 14:06:00 → *H* = 16:05:02 (M; the departure was never confirmed), not 14:50:02 |
 | T113 | D = 0: Joachim leaves 14:01:00 → R6 locks at 14:01:00 (the state trigger itself); a flip of 1 min also locks |
+| T119 | D94: the arrival write raises a `HomeAssistantError` (not `RequestFailed`) → the run ends at the write with *W* recorded and the sensor `off`; the label is deferred to the next run; the tick repairs the window and raises the arrival-window notice (the T31 path) |
+| T120 | D94: the clear raises a `HomeAssistantError` at the settle → the bolt is locked, the run ends at the clear with *W* kept; each tick retries the clear; after five minutes the stuck-clear notice "could not end the passage window" with one push; the clear that succeeds forgets *W* and dismisses it (the T32 path) |
+| T121 | D94 edge case: the clear raises while the passage sensor already reads `off` → the run ends with *W* kept; the next tick ends the window and forgets *W* (no stuck-clear notice, since the window is off) |
+| T122 | D94 harness fact (replaces the D29 harness pin in `test_00_harness.py`): under HA ≥ 2026.10 a plain `Exception` from a service call ends the run when the step has no `continue_on_error`, and is continued past when it has one |
 
 Mutations (each must turn at least one test red):
 
@@ -480,6 +489,8 @@ Mutations (each must turn at least one test red):
 | the activity window ignores presence (always M) | T112 |
 | `departure_delay` 0 rejected or treated as 1 | T113 |
 | `resting_recent` uses R | T107 |
+| D94: the clear keeps `continue_on_error` (a raising clear continues and forgets *W*) | T50b, T32 (stuck clear) |
+| D94: the arrival write keeps `continue_on_error` (a raising write continues to the label) | T31 (raising arrival write) |
 
 ## 8. Deployment and acceptance
 
@@ -569,6 +580,41 @@ as its own amendment after amendment 3, and the plan rebases on whichever lands 
 | D91 | **Once a departure is confirmed (nobody tracked present for D), nothing keeps the door free longer than V (new input, default and Hytta 45 = today): living pushes and the activity window use *A* = V, and a confirmed departure that R6 does not lock caps `H := min(H, now + V)`** | §3's anti-goal (review I3): R6 sees only tracked phones, and Lukas's tracker never read present. Without this, someone untracked who stays after Joachim leaves and then leaves too would keep the door free until Joachim's last motion + 120. Both the cap and *A* = V wait for confirmation, so a GPS flip shorter than D never shortens his awake deadline. In 5 of 7 flips there was motion inside during or just after the absence (review N3, T114). Before confirmation, R6's lock or the cap at confirmation bounds *H* anyway. His Q2 answer sets the awake time while he is up, not for people the blueprint cannot see |
 | D92 | **Declared amendments of earlier decisions:** **D4** (settles M after the last living motion and P after a presence change; presence and the bedroom select the policy) is amended by D72–D74, D77, D79 and D91: the bedroom now moves the settle, presence changes do not push (arrivals aside), and presence also locks (R6) and selects the delay. **D7** (*H* as a monotonic max) is amended by D74 (min), R6 (*H* := now) and D91 (cap), beyond D25's explicit lock. **D21** (resting sensors never push the timer, and count as presence for M) is amended by D74 (the bedroom pulls *H*), D78 (bedroom changes gate living activity) and D86 (the class window stays M). **D27**'s push rule by D77. **D20**'s label by D87 | Review I5. Each earlier decision's reason is superseded by the requirement named in the amending decision (R-a, R-b, R-c, Q1) |
 | D93 | **V22 is a gate before deploy (B19): the bedroom sensor must not fire on a walk past its door or on sitting in the living room; if it does, its aim or placement is fixed first** | With R = 15, a false bedroom onset is a 15-min fuse while he sits still (K21, review I6). The cause is the sensor's view, which a walk test shows and placement fixes; a logic guard would defer genuine bedtimes (D74). The walk test cannot reproduce S5-type onsets (incomplete broadcasts, non-human triggers), so B26 (e) measures them in the field, and more than 2 spill candidates in a week reopens the guard question (review N5) |
+| D94 | **D29 restored under HA ≥ 2026.10 `continue_on_error` semantics: the two `ttlock.configure_passage_mode` calls (the arrival write and the settle's clear) carry no `continue_on_error`, so any exception from them ends the run before *W* is forgotten and before any later step (the notices, the label, `notify_actions`). The lock and arm calls keep it. The harness runs HA 2026.10.4 (plugin 0.13.375, no override), which shares the change with the cabin's 2026.11.1; D88's "the harness pins the cabin's version" is amended to "the newest version the test plugin runs that has the cabin's script semantics"** | HA 2026.10 wraps a plain `Exception` from a service call into `HomeAssistantError` when the step has `continue_on_error` (helpers/script.py 2026.10.4:1096–1101, 2026.11.1:1101–1106; 2026.8.3:633–635 re-raised it), so `RequestFailed` no longer ends the run. Amendment 1 rests on "a raising TTLock call ends the run" (D29, D37, D49; 2026-09-23 spec l.143–151); with the run continuing, the clear's failure forgot *W*, so no retry, the window stayed on until its written end (23:59 by day) and the stuck-clear notice was lost. Evidence (2026-11-18, scratch copies of 9baac05): 2026.8.3 → 393 passed; 2026.10.4 → 14 failed, 379 passed, 7 errors; 2026.10.4 with only script.py:1101 reverted → 393 passed; gating only the forget on `wait.completed` → 8 still fail (it also broke T32's silent-failure path); dropping the two `continue_on_error` → 392 passed, the one failure being the harness pin of the old HA fact (now T122). HA 2026.11.1 itself cannot run under the test plugin (0.13.375 imports `respx`/`httpx` before HA's `httpx2` alias, then `_clear_logger_overwrites` is gone) |
+
+### 11.1 D94 in detail: what changes per call, and the other `continue_on_error` sites
+
+**What D94 changes for a `HomeAssistantError`** (an unavailable entity, a `ServiceValidationError`, …). On 2026.8.3
+`continue_on_error` let a `HomeAssistantError` continue and ended the run on anything else; on 2026.10+ it continues on
+both. Under D94 the two passage writes end the run on both. Traced against the old continuing run (checked in a
+scratch copy by making the fake raise `HomeAssistantError`: the old blueprint fails the same 7 window tests as with
+`RequestFailed`, D94's passes all 61), what the continuing run did after each call and what happens now:
+
+- **Arrival write** (R1 or the tick, after *W* is recorded). The continuing run waited 10 s for the sensor, chose no
+  door action (an arrival does not lock), wrote the label (`occupied`, firing `on_occupied`) and ran the arrival-notice
+  dismiss. Now the run ends at the write: the label and `on_occupied` come with the next run (the next event, at the
+  latest the 5-minute tick). The arrival-window notice is a projection evaluated *before* the attempt (D37, D49), so it
+  comes from the next run in both cases. **Nothing he would see is lost; the label and `on_occupied` can come up to
+  5 min later while the gateway fails** (as for `RequestFailed` since amendment 1, T31).
+- **The settle's clear** (after the bolt and the arm). The continuing run waited 10 s, **forgot *W*** (the D29 bug: no
+  retry, the window stays on until its written end), raised "could not secure the door … cleared of its passage
+  window" with `notify_actions` on every run, and wrote the label. Now the run ends at the clear with the bolt already
+  locked and *W* kept; every tick retries the clear; after five minutes "could not end the passage window" is raised
+  with one push (D37, D49, T32, T55); a successful clear forgets *W* and dismisses it. **Nothing he would see is lost:
+  the immediate "could not secure the door" notice for this case becomes the stuck-clear notice at the first tick
+  after five minutes, with one push instead of one per run; the `vacant`/`resting` label waits for the next run.**
+
+**The other `continue_on_error` sites under HA ≥ 2026.10** (D94 does not change them; no test raises there):
+- `lock.lock` and its retry, `ttlock.configure_autolock` and its retry (the settle, after the policy): on 2026.8.3 a
+  raising call ended the run (door left as it was until the next tick); on 2026.10+ the run continues to the 10 s
+  wait, the 10 s pause and the in-run retry they were written for, then to the clear and the "could not secure the
+  door" check. **This is a live change on 2026.11.1, in the safe direction:** checked in a scratch copy, a `lock.lock`
+  that raises once at the 15:03 settle is retried in the same run and the door is locked with the window ended, where
+  2026.8.3 left it unlocked with the window on until the next tick. Not changed by W-5.
+- R5's `lock.unlock` (the stale-countdown undo): continuing only lets the run reach the label; R5 runs once per event
+  either way (T11, T34 pass unmodified on 2026.10.4 under D94).
+- `notify_actions` sequences and the label's `input_select.select_option`: continuing past a failing user action is
+  what they were written for; no door state follows them.
 
 ## 12. To verify
 
