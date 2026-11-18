@@ -440,8 +440,8 @@ variables:
   departure_confirmed: >-
     {{ presence_entities | count > 0 and not persons_present and automation_age >= 120
        and now_ts + 1 >= t_depart + departure_delay * 60 }}
-  # D72, D91: the awake window A in minutes (Task 6 makes it V once a departure is confirmed)
-  awake_minutes: "{{ motion_delay }}"
+  # D72, D91: the awake window A in minutes: V once a departure is confirmed, M otherwise
+  awake_minutes: "{{ vacancy_delay if departure_confirmed else motion_delay }}"
   # D78 (review N1): the latest bedroom on-edge. An off sensor counts from last_changed − 60 s (the Heiman holds on
   # ≥ 60 s after its last detection); any other state, unavailable included, counts at its last_changed (plan call 1)
   t_bed: >-
@@ -572,6 +572,16 @@ actions:
           entity_id: "{{ vacancy_helper }}"
         data:
           timestamp: "{{ now_ts }}"
+  # ---- D91: a confirmed departure R6 does not lock caps H at now + V ----
+  - if:
+      - condition: template
+        value_template: "{{ helper_ok and r6_cap and h_exec > cap_ts }}"
+    then:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "{{ vacancy_helper }}"
+        data:
+          timestamp: "{{ cap_ts }}"
   # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
   #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
   - variables:
@@ -850,7 +860,8 @@ actions:
       - variables:
           label: >-
             {%- set h = state_attr(vacancy_helper, 'timestamp') | float(0) -%}
-            {%- if now().timestamp() < h or activity_on -%}occupied
+            {%- if departure_confirmed and departure_clear -%}vacant
+            {%- elif now().timestamp() < h or activity_on -%}occupied
             {%- else -%}{{ 'resting' if (persons_present or resting_recent) else 'vacant' }}{%- endif -%}
       - if:
           - condition: template

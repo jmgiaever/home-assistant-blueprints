@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 from pytest_homeassistant_custom_component.common import async_capture_events, async_fire_time_changed_exact
 
-from .conftest import (BEDROOM, HYTTA, JOACHIM, KITCHEN, LIVING, LUKAS, VACATE, arrive, at, helper_ts, hm,
+from .conftest import (BEDROOM, HYTTA, JOACHIM, KITCHEN, LIVING, LUKAS, STATE, VACATE, arrive, at, helper_ts, hm,
                        open_data, put, reload_automation, report, restore_fresh)
 from .fakes import LOCK, PASSAGE, SWITCH, TRIGGER, FakeTTLock
 
@@ -35,7 +35,7 @@ async def test_t91_the_last_phone_leaves_and_r6_locks_d_later(hass, fake: FakeTT
     await until(14, 6, 0)                                         # the departure trigger (for: D), between ticks
     assert fake.calls == VACATE
     assert helper_ts(hass) == pytest.approx(hm(14, 6, 0), abs=1)
-    # label 'vacant' asserted from Task 6 (departure label clause, D87 part 2)
+    assert hass.states.get(STATE).state == "vacant"
 
 
 async def test_t91b_a_departure_timer_that_fires_early_still_locks(hass, fake: FakeTTLock, policy, freezer, until) -> None:
@@ -223,7 +223,7 @@ async def test_t105_r6_on_a_locked_door_with_no_window_makes_no_call(hass, fake:
     await until(14, 1, 0); await put(hass, JOACHIM, "not_home")
     await until(14, 6, 0)
     assert fake.calls == []
-    # label 'vacant' asserted from Task 6 (departure label clause, D87 part 2)
+    assert hass.states.get(STATE).state == "vacant"
 
 
 async def test_t106_a_co_revival_of_the_lock_is_not_an_unlock(hass, fake: FakeTTLock, policy, freezer, until) -> None:
@@ -245,7 +245,7 @@ async def test_t106_a_co_revival_of_the_lock_is_not_an_unlock(hass, fake: FakeTT
     assert fake.calls == VACATE
 
 
-async def test_t106b_a_co_revival_before_t_d_plus_d_is_not_motion(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+async def test_t106b_a_co_revival_before_t_d_plus_d_is_not_an_unlock(hass, fake: FakeTTLock, policy, freezer, until) -> None:
     """H1 (controller ruling): as T106, but the lock's entities revive at 14:04, before t_d + D = 14:06. Their fresh
     last_changed lies within 5 s of the switch's, so neither the trigger sensor nor the lock counts as an unlock since
     the departure (D82) and R6 still locks. T106 cannot tell: R6 has set H := 14:06 before its 14:08 revival."""
@@ -263,8 +263,10 @@ async def test_t106b_a_co_revival_before_t_d_plus_d_is_not_motion(hass, fake: Fa
     await hass.async_block_till_done()
     await until(14, 5, 59)
     assert fake.calls == []                                       # not yet t_d + D
+    await until(14, 6, 0)
+    assert fake.calls == VACATE                                   # the departure run itself locks
     await until(14, 10, 0)
-    assert fake.calls == VACATE                                   # by 14:06, at the latest the 14:10 tick
+    assert fake.calls == VACATE                                   # and the 14:10 tick adds nothing
 
 
 async def test_t108_gps_attribute_updates_neither_fire_nor_restart_the_departure(hass, fake: FakeTTLock, policy, freezer, until) -> None:
