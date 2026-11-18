@@ -2652,3 +2652,16 @@ All 9 findings are accepted; none is pushed back.
 | **m2** T121's fallback is moot and passes on the mutant | accepted | fallback dropped, setup hint added, T121 named as a killer |
 | **m3–m6** spec wording | accepted | §11.1: unavailable entities are skipped; the per-tick lock push on 2026.10+; the notify `sequence` scope; D94 declares D14 amended |
 | Counts | follow | Task 1b `398 passed`, 7 mutants; Task 2 `410 passed`; Task 8 108 (56 named + 52) |
+
+## Plan revision 4, 2026-11-18 (whole-branch review, review/w5-branch b82d2df, approve with changes): finding → change
+
+| Finding | Response | Change |
+|---|---|---|
+| **I1** stuck-clear push lost on a late settle or R6 with *H* past | accepted (reviewer's option 1) | spec D95; blueprint: a policy applied with *H* < now − 300 s sets *H* := now first; T125, T126 (exactly one push); mutant "drop the late-apply *H* := now" |
+| **OWN-a / m7** the on-edge veto is unpinned | accepted | T127; mutant "the D73 veto also applies to living on-edges" (killer T127) |
+| **m8 / OWN-b** the bedroom's late off-edge as motion since the departure is pinned only by a label | accepted | T128; mutant "clause 2 ignores the bedroom sensors" (killer T128) |
+| **m1–m4** docs (occupancy sensors, "at most M (V …)", default 45 versus the 75-min warning, wording) | accepted | input descriptions, blueprint description, README; no behaviour change |
+| **m5** no P push through an away zone | accepted as a note | spec D77 build note; no code change |
+| **m6** presence churn keeps *A* = M | accepted as a note | spec §5.1 *t_d*; the hardening (leave `unknown`/`unavailable` out of *t_d*) only on the orchestrator's go |
+| **m9** stale `test_00` docstring | accepted | docstring says the plugin needs two shims for 2026.11.1 |
+| Counts | follow | battery 112 + 3 = 115 (63 named + 52 whole-suite) |
