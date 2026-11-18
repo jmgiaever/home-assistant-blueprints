@@ -3,8 +3,7 @@
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .conftest import CLEAR, KITCHEN, STATE, VACATE, at, local_ts, open_data, set_helper, w_is_none, w_ts
-from .conftest import LOCK_CALL
+from .conftest import CLEAR, KITCHEN, LOCK_CALL, STATE, VACATE, at, local_ts, open_data, set_helper, w_is_none, w_ts
 from .fakes import LOCK, PASSAGE, FakeTTLock
 
 MIN = 60
@@ -283,6 +282,7 @@ async def test_t119_a_home_assistant_error_at_the_arrival_write_ends_the_run(has
     assert [c.data["notification_id"] for c in notifications["create"]] == [WINDOW_NOTIFICATION]
     assert fake.calls_of("ttlock.configure_passage_mode")[-1] == open_data("14:20", "23:59", "wed")
     assert hass.states.get(PASSAGE).state == "on"
+    assert hass.states.get(STATE).state == "occupied" and len(hooks["on_occupied"]) == 1   # the deferred label
 
 
 async def test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
@@ -306,7 +306,7 @@ async def test_t120_a_home_assistant_error_at_the_clear_keeps_w_and_is_retried(h
 async def test_t121_a_clear_that_raises_while_the_window_is_already_off(hass, fake: FakeTTLock, policy, clock, freezer, notifications) -> None:
     """clear_due rests on W, not on the sensor, so the settle clears even when the sensor already reads off (the
     lock dropped the window, or a clear took effect before the raise). A raise there ends the run with W kept; the
-    next tick's clear forgets W. No stuck-clear notice: that needs a live window."""
+    next tick's clear forgets W, before the stuck-clear time gate opens, so no notice follows."""
     await _occupied_at_1418(hass, fake, policy, freezer)
     await clock(42 * MIN)                                 # 15:00:30.123: after the last tick before H
     fake.lose_window()                                    # the sensor reads off before the settle
@@ -315,10 +315,10 @@ async def test_t121_a_clear_that_raises_while_the_window_is_already_off(hass, fa
     assert fake.calls == VACATE and hass.states.get(LOCK).state == "locked"
     assert w_ts(hass) == local_ts(2026, 9, 23, 23, 59)   # kept, although the sensor reads off
     assert hass.states.get(PASSAGE).state == "off"
-    await clock(5 * MIN)                                  # the 15:05 tick: the clear succeeds and forgets W
+    await clock(6 * MIN)                                  # 15:05 clears and forgets W; 15:10 is ≥ H + 5 min; 15:10:30
     assert fake.calls == VACATE + [CLEAR]
     assert w_is_none(hass)
-    assert notifications["create"] == []
+    assert notifications["create"] == []                  # past the stuck-clear time gate (H + 5 min), W forgotten
 
 
 async def test_t123_gateway_offline_the_bolt_and_the_clear_both_raise(hass, fake: FakeTTLock, policy, clock, freezer, notifications, hooks) -> None:
