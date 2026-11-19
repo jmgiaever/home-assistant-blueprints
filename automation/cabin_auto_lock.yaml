@@ -12,7 +12,7 @@ blueprint:
     window. An explicit lock (keypad lock key, app, dashboard, voice) vacates at once.
     Kitchen or living-room motion keeps the door free for the awake delay; the first bedroom motion
     brings the settle forward to the resting delay; when the last tracked person has left for the
-    departure delay with nothing moving inside, the door locks at once. Two
+    departure delay with nothing moving or unlocking inside, the door locks at once. Two
     input_datetime helpers make the timers restart-proof. Enabling this blueprint takes over the
     lock's passage-mode schedule.
     Design and decisions: docs/superpowers/specs/2026-09-16-cabin-auto-lock-design.md,
@@ -98,7 +98,7 @@ blueprint:
         motion_delay:
           name: Awake delay (M)
           description: >-
-            Minutes the door stays free after the last kitchen or living-room motion while someone tracked is present. Values below about 75 min risk locking the door on someone who sits still: a motion sensor can stay silent for up to an hour while a person lies still a few metres away.
+            Minutes the door stays free after the last kitchen or living-room motion while someone tracked is present. Values below about 75 min risk locking the door on someone who sits still: a motion sensor can stay silent for up to an hour while a person lies still a few metres away. The default 45 keeps the earlier behaviour.
           default: 45
           selector:
             number:
@@ -206,7 +206,10 @@ blueprint:
       input:
         motion_sensors:
           name: Activity motion sensors
-          description: Living-area sensors. Motion here keeps the door free.
+          description: >-
+            Living-area sensors. Motion here keeps the door free. A sensor that stays `on` keeps the door free
+            only while it keeps reporting. Occupancy sensors that report only changes keep it free for at most M
+            (V once everyone tracked has left) after they turn on.
           default: []
           selector:
             entity:
@@ -235,7 +238,7 @@ blueprint:
           name: Presence
           description: >-
             Persons or device trackers. Present = "home" or any zone inside the home zone (HA lists it
-            in the in_zones attribute). An arrival postpones settling by P. When nobody has been present for
+            in the in_zones attribute). An arrival after an absence of at least D postpones settling by P. When nobody has been present for
             the departure delay, the departure lock applies. Presence marks the cabin as resting rather than
             vacant.
           default: []

@@ -163,7 +163,9 @@ async def test_fake_lose_window_drops_the_schedule(hass: HomeAssistant, fake: Fa
 
 def test_harness_runs_ha_2026_10_4() -> None:
     """D88/D94: the harness runs HA 2026.10.4, the newest the test plugin loads. The cabin runs 2026.11.1, which
-    shares 2026.10's continue_on_error script semantics (spec D94); the plugin cannot load 2026.11.1."""
+    shares 2026.10's continue_on_error script semantics (spec D94); the plugin can load 2026.11.1 with two shims (aliasing `httpx2` before pytest loads plugins, and making
+    the plugin's import of the removed `homeassistant.components.logger._clear_logger_overwrites` optional);
+    the pinned harness stays on 2026.10.4."""
     from homeassistant.const import __version__
     assert __version__ == "2026.10.4"
 

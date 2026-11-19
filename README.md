@@ -20,13 +20,14 @@ or newer) and Home Assistant 2025.4 or newer.
 delay M after the last such motion. The first bedroom motion after that brings the settle forward to R minutes
 later; later bedroom motion never postpones it, and the next kitchen or living-room motion makes the cabin awake
 again. A motion sensor that lost its idle and stays `on` keeps the door free only while it keeps reporting
-motion, for at most M after its last report. When no tracked person has been on the site for the departure
+motion, for at most M (V once everyone tracked has left) after its last report. When no tracked person has been on the site for the departure
 delay D, and nothing moved and nobody unlocked inside since, the door locks and the window ends at once (with Departure lock on). If
 something did move or unlock, someone untracked is probably inside: then nothing keeps the door free longer
 than the vacancy delay V after the last motion. Only arrivals postpone the settle by P; departures, moves
 between zones on the site and GPS jumps shorter than D do not. Every delay can be changed in the automation's
 settings. Values of M below about 75 min risk locking the door on someone who sits still: a motion sensor can
-stay silent for up to an hour while a person lies still a few metres away.
+stay silent for up to an hour while a person lies still a few metres away. The default 45 keeps the earlier behaviour.
+Occupancy sensors that report only changes keep the door free for at most M (V once everyone tracked has left) after they turn on.
 
 Why a passage window: the lock's own firmware ends it, so if Home Assistant, the gateway or the network fails during
 a stay the door still locks when the window ends, at 23:59 (or at the night time). Home Assistant ends it earlier,
@@ -64,9 +65,9 @@ overwritten; the lock holds one schedule.
 | Timers | armed seconds S | 30 s | re-armed only when a settle finds auto-lock disabled |
 | Departure | lock when everyone has left / Departure delay (D) | on / 5 min | 0 = at once |
 | Resting policy | lock the bolt | on | off leaves an unlocked door unlocked while the household is here but quiet |
-| Occupancy | activity motion sensors | none | living areas: keep the door free |
+| Occupancy | activity motion sensors | none | living areas: keep the door free; a sensor that stays `on` keeps it free only while it keeps reporting; occupancy sensors that report only changes keep it free for at most M (V once everyone tracked has left) after they turn on |
 | Occupancy | resting motion sensors | none | bedrooms: the first motion after living-area motion brings the settle forward to R minutes later; never keep the door free; recent bedroom motion marks the cabin as resting rather than vacant |
-| Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; an arrival after an absence of at least D postpones settling by P; when nobody has been present for D, the departure lock applies; presence marks resting; never keeps the door unlocked |
+| Occupancy | presence | none | persons or trackers; present = home or any zone inside the home zone; an arrival after an absence of at least D postpones settling by P; when nobody has been present for D, the departure lock applies; presence marks resting |
 | Occupancy | trusted operators | none | names as shown by the last-operator sensor; empty = anyone |
 | Night | lock at night / night time | off / 23:00 | also ends a window written before it (rounded down to the minute); a window written after it runs to 23:59 |
 | Safety | undo stale countdown / window | on / 90 s | |
