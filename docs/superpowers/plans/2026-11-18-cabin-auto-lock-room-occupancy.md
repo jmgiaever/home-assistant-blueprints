@@ -2664,4 +2664,4 @@ All 9 findings are accepted; none is pushed back.
 | **m5** no P push through an away zone | accepted as a note | spec D77 build note; no code change |
 | **m6** presence churn keeps *A* = M | accepted as a note | spec §5.1 *t_d*; the hardening (leave `unknown`/`unavailable` out of *t_d*) was considered and rejected by the orchestrator: a flapping tracker while he sits still inside is the lock-in case |
 | **m9** stale `test_00` docstring | accepted | docstring says the plugin needs two shims for 2026.11.1 |
-| Counts | follow | battery 112 + 3 = 115 (63 named + 52 whole-suite) |
+| Counts | follow | battery 117 (65 named + 52 whole-suite): 112 + OWN-a, OWN-b, the D95 drop, the dropped D95 R6 branch, OWN-g (fix-wave re-review n2) |
