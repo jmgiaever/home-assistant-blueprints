@@ -606,11 +606,13 @@ actions:
           {{ helper_ok and (state_attr(vacancy_helper, 'timestamp') | float(0)) < prev
              and settle_due and ns.active }}
     then:
+      # a whole second (re-review n1): input_datetime keeps microseconds and a live tick runs a few ms past its
+      # minute, so H := T + ε would miss start_ts >= H + 300 at T + 5 and push at T + 10
       - action: input_datetime.set_datetime
         target:
           entity_id: "{{ vacancy_helper }}"
         data:
-          timestamp: "{{ now_ts }}"
+          timestamp: "{{ now_ts | int }}"
   # ---- window state (D29) and geometry (D30), read at execution time: a queued run must not act on its
   #      trigger-time snapshot (a run ahead of it may have opened or cleared the window meanwhile) ----
   - variables:

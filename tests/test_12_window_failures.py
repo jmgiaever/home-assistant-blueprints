@@ -2,11 +2,12 @@
 
 import asyncio
 
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from .conftest import (CLEAR, HYTTA, JOACHIM, KITCHEN, LIVING, LOCK_CALL, STATE, VACATE, arrive, at, helper_ts, hm,
+from .conftest import (BEDROOM, CLEAR, HYTTA, JOACHIM, KITCHEN, LIVING, LOCK_CALL, STATE, VACATE, arrive, at, helper_ts, hm,
                        local_ts, open_data, put, reload_automation, report, set_helper, w_is_none, w_ts)
 from .fakes import LOCK, PASSAGE, FakeTTLock
 
@@ -370,10 +371,10 @@ def stepper(hass, freezer):
     return to
 
 
-async def _t126_scene(hass, fake: FakeTTLock, policy, freezer, to) -> None:
+async def _t126_scene(hass, fake: FakeTTLock, policy, freezer, to, m: int = 60) -> None:
     """Probe b: M = 60; living on 09:10 (H 10:10) re-reporting to 10:40 (active to 11:40, then by V = 45 to 11:25);
-    the gateway offline; Joachim not_home 10:45."""
-    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **{**HYTTA, "motion_delay": 60})
+    the gateway offline; Joachim not_home 10:45. With m = 120 (Hytta's own M) H is 11:10, active to 12:40."""
+    freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **{**HYTTA, "motion_delay": m})
     await to(9, 5); await arrive(hass, fake)
     await to(9, 10); await put(hass, LIVING, "on")                 # H 10:10, no idle ever
     for m in range(20, 101, 10):                                   # 09:20 … 10:40
@@ -383,10 +384,9 @@ async def _t126_scene(hass, fake: FakeTTLock, policy, freezer, to) -> None:
     await put(hass, JOACHIM, "not_home")                           # R6 at 10:50: H is 40 min past
 
 
-async def test_t125_a_late_settle_with_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
-    """Probe a: the lazy activity (D78) holds the settle 80 min past H; the settle at 12:30 sets H := 12:30 and fails,
-    so the stuck-clear notice comes from 12:35 with exactly one push."""
-    to = stepper(hass, freezer)
+async def _t125_scene(hass, fake: FakeTTLock, policy, freezer, to) -> None:
+    """Probe a: Joachim home; living on 09:10 (H 11:10) re-reporting to 10:30 (active until 12:30); the gateway
+    offline from 12:00."""
     freezer.move_to(at(9, 0)); await policy(present=(JOACHIM,), **HYTTA)
     await to(9, 5); await arrive(hass, fake)
     await to(9, 10); await put(hass, LIVING, "on")                 # H 11:10, no idle ever
@@ -394,10 +394,40 @@ async def test_t125_a_late_settle_with_the_gateway_offline_pushes_once(hass, fak
         await to(h, m); await report(hass, LIVING)                 # active until 12:30
     fake.raise_on("lock.lock", times=100000); fake.raise_on("ttlock.configure_passage_mode", times=100000)
     await to(12, 0); assert fake.calls == []
+
+
+async def test_t125_a_late_settle_with_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
+    """Probe a: the lazy activity (D78) holds the settle 80 min past H; the settle at 12:30 sets H := 12:30 and fails,
+    so the stuck-clear notice comes from 12:35 with exactly one push."""
+    to = stepper(hass, freezer)
+    await _t125_scene(hass, fake, policy, freezer, to)
     await to(13, 30)
     assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
     assert len(hooks["notify"]) == 1
     assert helper_ts(hass) == hm(12, 30)                           # the settle's H := now, not moved again
+
+
+async def test_t125b_the_late_settle_push_comes_5_min_later_even_with_sub_second_time(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
+    """Re-review n1: in live HA a tick runs a few ms after its minute and input_datetime keeps microseconds, so an
+    H := now of T + 4 ms made the 12:35 tick miss start_ts >= H + 300 and pushed at 12:40. D95 writes a whole second
+    (now_ts | int), so the push still comes at T + 5 min."""
+    to = stepper(hass, freezer)
+    await _t125_scene(hass, fake, policy, freezer, to)
+    await to(12, 29, 55)
+    assert helper_ts(hass) == hm(11, 10) and hooks["notify"] == []
+    late = dt_util.utc_from_timestamp(hm(12, 30) + 0.004)          # the 12:30 tick runs 4 ms late, as in live HA
+    freezer.move_to(late)
+    async_fire_time_changed(hass, late)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert dt_util.utcnow().timestamp() - hm(12, 30) > 0.003       # the settle ran with a fractional now
+    await to(12, 34, 55)
+    assert hooks["notify"] == []
+    await to(12, 35, 30)
+    assert len(hooks["notify"]) == 1                               # T + 5, not T + 10
+    await to(13, 30)
+    assert len(hooks["notify"]) == 1
+    assert helper_ts(hass) == hm(12, 30)                           # a whole second, not 12:30:00.004
 
 
 async def test_t126_r6_with_h_long_past_and_the_gateway_offline_pushes_once(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
@@ -425,6 +455,33 @@ async def test_t130_a_reload_while_away_does_not_re_arm_the_push(hass, fake: Fak
     await to(13, 0)
     assert len(hooks["notify"]) == 1
     assert helper_ts(hass) == hm(11, 25)
+
+
+async def test_t130b_a_reload_while_away_with_hytta_values_re_arms_once(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
+    """Probe g (fix-wave re-review N1), the documented residue: T130 with Hytta's M = 120. The last living report is
+    10:40; the settle first applies at 11:25 (V = 45 after the 10:45 departure) and pushes at 11:30. After a reload
+    at 12:31 t_d is clamped to 12:33, so A = M until 12:38 and the 10:40 report (111 min old) blocks again; the
+    12:40 settle finds the 12:35 block, sets H := 12:40 and pushes a second time. No door change: one extra push."""
+    to = stepper(hass, freezer)
+    lock_states: list[str] = []
+
+    @callback
+    def _lock_changed(event) -> None:
+        if event.data["entity_id"] == LOCK and event.data["new_state"] is not None:
+            lock_states.append(event.data["new_state"].state)
+
+    hass.bus.async_listen("state_changed", _lock_changed)
+    await _t126_scene(hass, fake, policy, freezer, to, m=120)
+    await to(12, 30)
+    assert len(hooks["notify"]) == 1
+    assert helper_ts(hass) == hm(11, 25)
+    await to(12, 31); await reload_automation(hass)
+    await to(13, 30)
+    assert len(hooks["notify"]) == 2                               # the residue: re-armed once
+    assert helper_ts(hass) == hm(12, 40)
+    assert hass.states.get(LOCK).state == "unlocked"
+    assert "locked" not in lock_states                             # the door never changed
+    assert 0 < len(fake.calls_of("lock.lock")) < 100000            # every bolt attempt raised
 
 
 async def test_t131_a_departure_after_a_late_settle_does_not_push_again(hass, fake: FakeTTLock, policy, freezer, notifications, hooks) -> None:
@@ -463,3 +520,23 @@ async def test_t129_an_on_time_settle_leaves_h_unchanged(hass, fake: FakeTTLock,
     assert helper_ts(hass) == hm(13, 45)
     await until(14, 30)                                            # the settle at 13:45 and nine ticks after it
     assert helper_ts(hass) == hm(13, 45)
+
+
+async def test_t132_a_bedtime_onset_ends_the_lazy_activity_without_a_push(hass, fake: FakeTTLock, policy, freezer, until, notifications, hooks) -> None:
+    """Probe h (fix-wave re-review N2), D95's known gap (a): Joachim home, the living sensor stuck on since 19:00
+    (H 21:00) and re-reporting to 22:00, the gateway offline; the bedroom onset at 22:00:30 ends the lazy activity
+    (D78: reports before t_B + 45 s no longer count). D95's look-back keeps that bedroom gate, so the pre-bedtime
+    reports are no activity 5 min earlier either: H stays 21:00 and the stuck-clear notice repeats with no push.
+    Without the gate (mutant OWN-g) every look-back sees activity and H steps forward with a push every 10 min."""
+    freezer.move_to(at(18, 50)); await policy(present=(JOACHIM,), **HYTTA)
+    await until(18, 55); await arrive(hass, fake)
+    await until(19, 0); await put(hass, LIVING, "on")              # H 21:00, no idle ever
+    for m in range(10, 181, 10):                                   # 19:10 … 22:00
+        await until(19 + m // 60, m % 60); await report(hass, LIVING)
+    fake.raise_on("lock.lock", times=100000); fake.raise_on("ttlock.configure_passage_mode", times=100000)
+    await until(22, 0, 30); await put(hass, BEDROOM, "on")
+    await until(22, 1, 40); await put(hass, BEDROOM, "off")
+    await until(23, 59)
+    assert STUCK_CLEAR in [c.data["title"] for c in notifications["create"]]
+    assert hooks["notify"] == []
+    assert helper_ts(hass) == hm(21, 0)
