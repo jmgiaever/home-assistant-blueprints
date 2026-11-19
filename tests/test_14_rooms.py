@@ -112,6 +112,15 @@ async def test_t84d_the_veto_needs_a_bedroom_on_edge_not_its_idle(hass, fake: Fa
     assert helper_ts(hass) == hm(9, 1, 42)
 
 
+async def test_t127_a_living_on_edge_is_never_vetoed(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """Review m7: the D73 veto exempts a living on-edge; only the off-edge tail of a bedroom onset is vetoed."""
+    await start(freezer, policy, 21, 50)
+    await until(21, 55); await arrive(hass, fake)
+    await until(22, 0, 0); await put(hass, BEDROOM, "on")       # H 22:15
+    await until(22, 0, 20); await put(hass, KITCHEN, "on")      # 20 s after the onset, but an on-edge: pushed by M
+    assert helper_ts(hass) == hm(0, 0, 20, day=24)
+
+
 async def test_t85_an_old_bedroom_on_edge_does_not_veto(hass, fake: FakeTTLock, policy, freezer, until) -> None:
     await start(freezer, policy, 21, 50)
     await until(21, 55); await arrive(hass, fake)

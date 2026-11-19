@@ -217,6 +217,18 @@ async def test_t104b_a_bedroom_on_edge_after_the_departure_cancels(hass, fake: F
     assert no_lock(fake)
 
 
+async def test_t128_a_bedroom_sensor_on_at_t_d_going_off_after_c_cancels_r6(hass, fake: FakeTTLock, policy, freezer, until) -> None:
+    """Review m8: clause 2 of D81 reads the bedroom too: a bedroom `on` at t_d that goes off after t_d + c is motion."""
+    await scene(hass, fake, freezer, policy, until, initial={BEDROOM: "on"})   # on since setup: before t_d, no edge
+    await until(14, 1, 0); await put(hass, JOACHIM, "not_home")
+    await until(14, 3, 30); await put(hass, BEDROOM, "off")       # 150 s after t_d (> c = 120 s)
+    await until(14, 6, 0)
+    assert no_lock(fake)
+    assert helper_ts(hass) == hm(14, 51, 0)                       # the D91 cap: now + V
+    await until(14, 50, 59)
+    assert no_lock(fake)
+
+
 async def test_t105_r6_on_a_locked_door_with_no_window_makes_no_call(hass, fake: FakeTTLock, policy, freezer, until) -> None:
     freezer.move_to(at(13, 40))
     await policy(present=(JOACHIM,), **HYTTA)

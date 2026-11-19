@@ -521,6 +521,19 @@ MUTATIONS: list[tuple[str, str, str] | tuple[str, str, str, tuple[str, ...]]] = 
      ("tests/test_12_window_failures.py::test_t125_a_late_settle_with_the_gateway_offline_pushes_once",
       "tests/test_12_window_failures.py::test_t126_r6_with_h_long_past_and_the_gateway_offline_pushes_once",
       "tests/test_12_window_failures.py::test_t130_a_reload_while_away_does_not_re_arm_the_push")),
+    ("D95: a late R6 also sets H := now (the dropped branch)",
+     "and settle_due and ns.active }}",
+     "and ((r6_lock and not conf_prev) or (settle_due and ns.active)) }}",
+     ("tests/test_12_window_failures.py::test_t130_a_reload_while_away_does_not_re_arm_the_push",
+      "tests/test_12_window_failures.py::test_t131_a_departure_after_a_late_settle_does_not_push_again")),
+    ("the D73 veto also applies to living on-edges",
+     "not (trigger.to_state.state == 'off' and bed_veto)",
+     "not bed_veto",
+     ("tests/test_14_rooms.py::test_t127_a_living_on_edge_is_never_vetoed",)),
+    ('"motion since" clause 2 ignores the bedroom sensors',
+     "{%- if s.state in ['on', 'off'] and lc > t_depart + 120 -%}",
+     "{%- if s.state in ['on', 'off'] and lc > t_depart + 120 and s.entity_id in motion_sensors -%}",
+     ("tests/test_16_departure.py::test_t128_a_bedroom_sensor_on_at_t_d_going_off_after_c_cancels_r6",)),
 ]
 
 
