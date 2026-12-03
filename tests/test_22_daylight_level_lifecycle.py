@@ -9,15 +9,23 @@ import pytest
 import yaml
 from homeassistant.const import EVENT_HOMEASSISTANT_START, EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, HomeAssistant, State
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
-    async_fire_time_changed,
-    mock_restore_cache_with_extra_data,
-)
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from . import solar_oracle as oracle
-from .template_helpers import LEVEL, PERIOD, recalc, set_location, setup_templates, template_config, unload_templates
+from .template_helpers import (
+    LEVEL,
+    PERIOD,
+    load_restore_state,
+    recalc,
+    reload_templates,
+    set_location,
+    setup_templates,
+    template_config,
+    unload_templates,
+)
 
 OSLO = (59.91, 10.75)
 
@@ -181,15 +189,21 @@ async def test_d5_ha_reports_no_sunrise_on_almanac_lit_days(hass: HomeAssistant)
 # ---- D6: restart ----
 
 
-async def test_d6_start_replaces_a_stale_restored_state(hass: HomeAssistant, freezer) -> None:
+async def test_d6_start_replaces_a_stale_restored_state(hass: HomeAssistant, hass_storage, freezer) -> None:
     await set_location(hass, *oracle.TROMSO)
-    freezer.move_to(local(dt.date(2026, 9, 25)))
-    hass.set_state(CoreState.not_running)
-    mock_restore_cache_with_extra_data(hass, ((
+    # The previous run: the sensor and its registry entry exist (a live registry outlives a restart)
+    freezer.move_to(local(dt.date(2026, 6, 21)))
+    await setup_templates(hass, "daylight_level")
+    assert er.async_get(hass).async_get(LEVEL) is not None
+    await unload_templates(hass)
+    # The restart in September: HA loads the state saved in June, then sets the entity up before the start
+    await load_restore_state(hass, hass_storage, (
         State(LEVEL, "midnight_sun", {"level": -4}),
         {"native_value": "midnight_sun", "native_unit_of_measurement": None},
-    ),))
-    await setup_templates(hass, "daylight_level")
+    ), last_seen=local(dt.date(2026, 6, 21)))
+    freezer.move_to(local(dt.date(2026, 9, 25)))
+    hass.set_state(CoreState.not_running)
+    await reload_templates(hass, "daylight_level")
     assert hass.states.get(LEVEL).state == "midnight_sun"          # restored from June
     hass.bus.async_fire(EVENT_HOMEASSISTANT_START)
     await hass.async_block_till_done()
