@@ -180,3 +180,30 @@ No other instance: none is documented in the project memory or `~/.config` (only
 - A real HA 2026.11.1 process restart with the blueprint loaded: P2 is HA's own load code in the test harness, not
   a live restart.
 - `pytest-homeassistant` 2026.11.x itself (not installed).
+
+## Fix (option 1, his pick Q1.a1) — `fix/w10-d6-restore` @ 4c4833b
+
+d6 now restores through HA's own load, not the plugin's mock. A first set-up in June creates the sensor and its
+registry entry, and `unload_templates` removes it again. Then `load_restore_state` (new, `tests/template_helpers.py`)
+writes `core.restore_state` to `hass_storage` and calls `rs.async_get(hass).async_load()`. The stored entry has no
+`entity_registry_id`, as HA up to 2026.10 wrote it, so 2026.11 maps it to the registry entry. Next, `hass` is set
+`not_running`, and `reload_templates` (new) re-creates the entity from `configuration.yaml`. The checks are those
+of the old d6: `midnight_sun` restored after the set-up, `astronomical_dusk` after the start. It uses only APIs that
+exist on both versions (`_async_load_stored_states` is not used). The blueprint, the dependencies and HA are unchanged.
+
+| Check | 2026.10.4 (`venv1010`, the lock) | 2026.11.1 (`venv1111` + m9 shims) |
+|---|---|---|
+| Red, before the fix (`test_22`) | 9 passed | `1 failed, 8 passed`: `:193 assert 'unknown' == 'midnight_sun'` |
+| Green, after (`test_22`) | `9 passed in 1.77s` | `9 passed, 1 warning in 1.93s` |
+| M1: no `homeassistant` `start` trigger → d6 | `1 failed`: `:212 assert 'midnight_sun' == 'astronomical_dusk'` | the same, `:212` |
+| M2: `load_restore_state` with no states → d6 | `1 failed`: `:204 assert 'unknown' == 'midnight_sun'` | the same, `:204` |
+| `scripts/mutation_check_templates.py` (copies the working tree; it has "drop the start trigger") | `all 18 template mutations killed` | not run |
+| Full suite | `uv run pytest`: `524 passed in 180.11s` | `1 failed, 523 passed, 1 warning in 168.60s`. The one failure is `test_harness_runs_ha_2026_10_4` (the version pin, expected) |
+
+M1 and M2 were each reverted after their run (`git diff --stat` back to the two test files). The heavy runs went
+under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`.
+
+**The probe file stays** (`2026-12-03-daylight-level-ha-2026-11-probe.py`). The new d6 covers P2 for the 2026.10
+file format only. The file is also the source of three pieces of evidence this doc quotes and d6 does not cover: P1
+(where the plugin's mock lands on 2026.11), P2 for the 2026.11 file format (`entity_registry_id` present), and P3
+(d6 with upstream's 2026.11 helper). It is not in `tests/`, so the suite never runs it.
