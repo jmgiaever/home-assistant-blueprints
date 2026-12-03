@@ -330,6 +330,10 @@ guards all of them.
     reports no sunrise; if HA changes this, the test fails and §2.1, D23 and the README note are revisited.
   - **D6 restart:** with a stale restored state (`mock_restore_cache_with_extra_data`) and HA not yet running, the
     `start` trigger replaces it with today's value.
+    *Note 2026-12-03 (W-10):* d6 now restores the stale state through HA's own `RestoreStateData` load of
+    `core.restore_state` instead of the plugin's `mock_restore_cache_with_extra_data`. On HA 2026.11 that mock fills
+    a lookup HA no longer reads, so d6 failed there without any fault in the blueprint
+    (`docs/superpowers/investigations/2026-12-03-daylight-level-ha-2026-11.md`).
   - Tests that depend on the midnight turn freeze the clock at their own date **before** setting up the templates;
     otherwise the time trigger schedules from the harness's fixed 2026-09-23 and a later jump fires it late by luck.
 - `tests/test_23_daylight_level_edges.py` (the plan's Review Focus): a place west of Greenwich (Utqiaġvik, every day of

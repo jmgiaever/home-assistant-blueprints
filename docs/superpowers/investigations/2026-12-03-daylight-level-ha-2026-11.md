@@ -1,11 +1,15 @@
-# W-10: daylight level d6 on HA 2026.11.1 — harness artefact, not a live fault
+# W-10: daylight level d6 on HA 2026.11.1 — harness artefact; no live fault found
 
 **Item:** W-10 (spike, read-only). **Branch:** `audit/w10-daylight` from master `e4bd94d`. **Date:** 2026-12-03.
 **Question:** `tests/test_22_daylight_level_lifecycle.py::test_d6_start_replaces_a_stale_restored_state` fails on
 HA 2026.11.1 with `assert 'unknown' == 'midnight_sun'` and passes on the pinned 2026.10.4. Shimmed-plugin artefact (a),
 or a real 2026.11 change that makes `template/daylight_level.yaml` misbehave live (b)? Is any live instance affected?
 
-## Verdict: (a) — a test-harness artefact. The blueprint behaves on 2026.11.1. No live instance is affected.
+## Verdict: (a) — a test-harness artefact; no live fault found
+
+What was checked: HA 2026.11.1's own restore load restores the state and the start replaces it, **in the test
+harness**. Hytta, the only instance checked, has no daylight-level instance. No other instance was checked, and no
+real 2026.11.1 restart was run.
 
 1. **The failing line is the restore check, not the replacement check.** d6 fails at `:193`
    (`assert ... == "midnight_sun"  # restored from June`), *before* the start event fires. The sensor reads `unknown`
@@ -36,12 +40,14 @@ or a real 2026.11 change that makes `template/daylight_level.yaml` misbehave liv
    instead of replacing it. d6, verbatim except for that helper, passes on 2026.11.1.
 5. **Live:** Hytta (the only instance I have documented read access to) runs 2026.11.1 and has **no** daylight-level
    or period-of-day entity (checked 4 ways below). I have no documented access to any other instance (home HA), so
-   I did not check one and did not look for credentials. Given 3 and 4, an instance running the blueprint on
-   2026.11.1 would restore and replace the state as on 2026.10.4.
+   I did not check one and did not look for credentials. Nor did I run a real 2026.11.1 restart with the blueprint
+   loaded. From 3 and 4 I *infer*, without having checked it on any instance, that an instance running the blueprint
+   on 2026.11.1 restores and replaces the state as on 2026.10.4.
 
 The 2026.11 change to `components/template/trigger_entity.py` (trigger variables merged into
 `_render_script_variables`; a validator error now logged and the value set to `None` instead of raising) does not
-change this blueprint's results: the other 80 daylight tests pass on 2026.11.1 (below).
+change this blueprint's results: the other 76 template tests (`test_20`–`test_23`) pass on 2026.11.1. The 80 passes
+in the run below include the 4 probe tests; the suite alone is in the Fix section.
 
 ## Evidence
 
@@ -198,6 +204,7 @@ exist on both versions (`_async_load_stored_states` is not used). The blueprint,
 | M1: no `homeassistant` `start` trigger → d6 | `1 failed`: `:212 assert 'midnight_sun' == 'astronomical_dusk'` | the same, `:212` |
 | M2: `load_restore_state` with no states → d6 | `1 failed`: `:204 assert 'unknown' == 'midnight_sun'` | the same, `:204` |
 | `scripts/mutation_check_templates.py` (copies the working tree; it has "drop the start trigger") | `all 18 template mutations killed` | not run |
+| Template suite alone (`runany.py -q -p no:cacheprovider tests/test_20_daylight_level.py tests/test_21_period_of_day.py tests/test_22_daylight_level_lifecycle.py tests/test_23_daylight_level_edges.py`), at the fix wave | not run | `77 passed, 1 warning in 18.04s` (d6 and 76 others) |
 | Full suite | `uv run pytest`: `524 passed in 180.11s` | `1 failed, 523 passed, 1 warning in 168.60s`. The one failure is `test_harness_runs_ha_2026_10_4` (the version pin, expected) |
 
 M1 and M2 were each reverted after their run (`git diff --stat` back to the two test files). The heavy runs went

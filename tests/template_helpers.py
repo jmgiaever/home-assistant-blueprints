@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 import yaml
@@ -51,12 +52,15 @@ async def reload_templates(hass: HomeAssistant, *names: str) -> None:
 
 
 async def load_restore_state(hass: HomeAssistant, hass_storage: dict[str, Any],
-                             *states: tuple[State, dict[str, Any] | None], last_seen=None) -> None:
+                             *states: tuple[State, dict[str, Any] | None],
+                             last_seen: datetime | None = None) -> None:
     """Write core.restore_state as a previous run left it and load it with HA's own RestoreStateData.async_load,
     the code a real start runs. Unlike the plugin's mock_restore_cache helpers, this does not depend on how HA
     indexes the loaded states (2026.11 moved them from `last_states` to per-registry-id indexes, W-10).
-    Entries carry no `entity_registry_id`, as HA up to 2026.10 wrote them; 2026.11 maps them to the registry
-    entry, so an entity with a unique_id needs its registry entry to exist first, as on a live instance."""
+    Entries carry no `entity_registry_id`, as HA up to 2026.10 wrote them. 2026.11 maps such an entry to the
+    registry entry at load when the entry exists, the path a live upgrade takes (registries load before restore
+    state); d6 creates the entry first for that reason. Without it, 2026.11's registry-create listener would still
+    pick the state up when the entity is created later, so the restore would pass either way."""
     seen = (last_seen or dt_util.utcnow()).isoformat()
     hass_storage[rs.STORAGE_KEY] = {"version": rs.STORAGE_VERSION, "key": rs.STORAGE_KEY, "data": [
         {"state": json.loads(json.dumps(state.as_dict(), cls=JSONEncoder)), "extra_data": extra, "last_seen": seen}
