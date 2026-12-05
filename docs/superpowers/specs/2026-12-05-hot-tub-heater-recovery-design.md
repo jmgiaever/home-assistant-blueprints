@@ -3,7 +3,7 @@
 **Status:** draft 4, 2026-12-05, after the builder check (§13), the independent spec review
 (`docs/superpowers/reviews/2026-12-05-w8-spec-review.md`, branch `review/w8-spec`, `bc15d09`, verdict *revise*; every
 finding is answered in §14, finding → change) and its scoped re-review of draft 3 (`…-w8-spec-rereview.md`, `24fd6a0`,
-*approve with changes*; N1–N12 answered in §16). Q4 is answered (card decision 4: "Clear it, wait 35 s, then restart"); Q5 is open (§15). Branch
+*approve with changes*; N1–N12 answered in §16). Q4 and Q5 are answered (card decisions 4 and 5; §15). Branch
 `spec/w8-hot-tub-recovery`, based on `master` at `ec2ddb0`.
 **Classification:** bounded. One new automation blueprint and one helper. Existing files change only for the house
 style: a README section (import badge, inputs, how to stop an episode) and this blueprint's mutation list beside
@@ -12,8 +12,8 @@ style: a README section (import badge, inputs, how to stop an episode) and this 
 **Sources:** his words on the W-8 card (2026-12-03), his answers Q1–Q3 (card decisions 1–3), and the controller's
 proposals in its Q1 message, which he did not correct (marked *controller's proposal* below). The evidence in §2 is
 read-only: HA history over REST, the zwave-js-ui journal and network cache over the SSH master, and the HA source in
-the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D56, tests T1–T44 (T45 only if Q5 = 2) and acceptance
-steps S1–S11.
+the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D56, tests T1–T44 and acceptance steps
+S1–S11.
 
 ## 1. Why
 
@@ -384,15 +384,10 @@ does not create one. The helper guard's notification (`…_helper`, D40) is sepa
 | `limit` | the attempt-limit-th failure, once | "{heater}: {cause} — {n} restarts failed. Trying again every {slow_retry} min until it works. To end it, set {helper} to {"p":"idle"}; turning the automation off only pauses it." |
 | `dead` | first time an episode finds the node unreachable, once | "{heater}: {cause}, but the Z-Wave device does not answer. Recovery is paused until it is back, and then it switches the heater on again. To end it, set {helper} to {"p":"idle"}; turning the automation off only pauses it." |
 | `stop` | episode cancelled, only if `limit` or `dead` was told | "{heater}: switched off, so recovery has stopped." |
-| `recovered` | success, only if `limit` or `dead` was told | "{heater} has run for {hold_window} min without a fault after {n} restarts." (D54; Q5) |
+| `recovered` | success, only if `limit` or `dead` was told | "{heater} has run for {hold_window} min without a fault after {n} restarts." (D54; Q5.a1) |
 | `repeat` | the `attempt_limit`-th episode within 24 h, once per window | "{heater}: {k} faults in the last 24 h. Something keeps tripping it." (counted at each episode start, cancelled ones and ones that reached the limit included; review N8) |
 
-**If Q5 is answered 2** (an early "back on" note; review N2): a sixth event `back`, sent at R7 (the attempt passed
-the watch with a fresh `on`) only if `limit` or `dead` was told, at most once per episode (recorded in `told`, so
-hourly re-holds after later trips send nothing more). Text: "{heater} is back on after {n} restarts. Watching it for
-{hold_window} min." A2's bound becomes one more message per episode. Test T45: after the limit, attempt 4 holds → one
-`back` at the watch's end and one `recovered` 60 min later; a re-trip and a second hold send no second `back` (kills
-M65, `back` without the `told` guard). With Q5 = 1, as specified here, none of this exists.
+There is no early "back on" note: Q5.a1 (card decision 5) chose one message after an hour without a fault.
 
 An episode that recovers before the limit sends **nothing** (A2). Every transition writes the helper, with the
 outcome code `r`, so the helper's history in the recorder is the record of every attempt, silent ones included
@@ -609,7 +604,7 @@ time they happen (D51).
 | D51 | **Each attempt's outcome is kept in the helper as `r`** *(review m3, accepted)* | The recorder keeps why each attempt ended. The follow-ups for the first real trip and dead-node episode read the helper's history, not traces |
 | D52 | **In `probe`, every tick reads the fault sensors; a fault `on` is a trip (R8)** *(review m4, accepted)* | Catches a fault that came back as `unavailable → on` at once, not only at the hold window's end, and gives M41 a killer through T27's `tt` |
 | D53 | **A 24-h episode counter (`k`, `k0`) kept in `idle`, counted at each episode start (cancelled and limit-reaching episodes included); one `repeat` message, with a neutral text, when the `attempt_limit`-th episode starts within the window. A missing `k`/`k0` means 0 and now** *(review m6; my call; text and counting stated in draft 4, review N8)* | A heater that trips every 61–70 min recovers silently every time (each episode ends before the next trip). This bounds that loop to one message a day without changing the episode rules. Draft 3's text ("each one recovered by itself") was not always true |
-| D54 | **The `recovered` text says the heater has run for `hold_window` min without a fault. Specified for Q5 option 1 (no early note); §6.2 says what option 2 would add** *(review m6, N2; Q5 open with him)* | Q2 says to message him "when it recovers". The hold window delays the message by an hour, so the text says what it means. An early note costs one more message per long episode |
+| D54 | **One `recovered` message, once the heater has run for `hold_window` min without a fault; the text says so. No early "back on" note** *(review m6; his answer Q5.a1, card decision 5: "One message after an hour without a fault")* | Q2 says to message him "when it recovers". The hold window delays the message by an hour, so the text says what it means, and "fixed" then means fixed |
 | D55 | **The `limit` and `dead` texts and the README say how to end an episode: set the helper to `{"p":"idle"}`. Turning the automation off only pauses it** *(review m7, N9)* | A dead node cannot report the `off` that R5 needs, and `dead` has no time bound: the next attempt after a return switches the heater on (D35). A paused episode resumes when the automation is turned on again |
 | D56 | **The work includes a README section (import badge, inputs, stopping an episode) and this blueprint's mutation list run by `tests/test_32_mutation_check.py`** *(review m8, accepted)* | The house style. Draft 2's "nothing existing changes" was wrong |
 
@@ -682,9 +677,8 @@ M52–M64 are new in draft 3.
 
 - **Q4 (D45): the overheat clear button. Answered** (card decision 4, Q4.a1): option 1, "Clear it, wait 35 s, then
   restart".
-- **Q5 (D54): the `recovered` message.** Open. 1. One message, once the heater has run for an hour without a fault
-  (specified). 2. Also a short "back on, watching it" message as soon as a restart after the limit message holds for
-  a minute, then the hour message (§6.2 says exactly what it would add, with T45 and M65).
+- **Q5 (D54): the `recovered` message. Answered** (card decision 5, Q5.a1): option 1, "One message after an hour
+  without a fault".
 
 ## 16. Scoped re-review (draft 3, `0cf5e1c`; re-review `24fd6a0`, *approve with changes*): finding → change
 
