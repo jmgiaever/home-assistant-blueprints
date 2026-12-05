@@ -685,7 +685,7 @@ M52–M64 are new in draft 3.
 | Finding | Change |
 |---|---|
 | N1 Q4's option 1 hid the V6 unknown | Looked up Shelly's documentation (§2.1, cited): the overheat protection switches the puck's own relay off, is always active and cannot be disabled, and resets only by a power cycle or the puck's buttons. D45 now states that the heater is protected whatever HA does, and what happens on each side of V6; §2.3 and V6 rewritten. Because the puck protects itself, no new question to him |
-| N2 Q5 option 2 unspecified | §6.2 paragraph "If Q5 is answered 2": event `back`, at R7 only after `limit`/`dead`, once per episode via `told`, the A2 bound, T45/M65. The spec stays on option 1 (D54) |
+| N2 Q5 option 2 unspecified | §6.2 paragraph "If Q5 is answered 2": event `back`, at R7 only after `limit`/`dead`, once per episode via `told`, the A2 bound, T45/M65. The spec stays on option 1 (D54) *After Q5.a1 (option 1) the paragraph was replaced by a one-line note, and T45/M65 dropped* |
 | N3 a device-originated `off` cancels | Kept as a known limit in D42 *(my call)*, with the reason (the context rule would override the puck's own button) |
 | N4 R10u silent after `limit` | R10u sends `dead` once if `limit` was told; D39 states the trust in a switch `on` after a return, and its evidence gap |
 | N5 a failing notify ends the run | §6.2 fixes the order (helper, persistent notification, then `notify_actions` last); T38 asserts the persistent notification (M66) |
