@@ -2,7 +2,7 @@
 
 **Status:** draft 3, 2026-12-05, after the builder check (§13) and the independent spec review
 (`docs/superpowers/reviews/2026-12-05-w8-spec-review.md`, branch `review/w8-spec`, `bc15d09`, verdict *revise*; every
-finding is answered in §14, finding → change). Two questions to him are open on the card (Q4, Q5; §15). Branch
+finding is answered in §14, finding → change). Q4 is answered (card decision 4: "Clear it, wait 35 s, then restart"); Q5 is open (§15). Branch
 `spec/w8-hot-tub-recovery`, based on `master` at `ec2ddb0`.
 **Classification:** bounded. One new automation blueprint and one helper. Existing files change only for the house
 style: a README section (import badge, inputs, how to stop an episode) and this blueprint's mutation list beside
@@ -256,7 +256,7 @@ guard, D17), and reads it back (D40). Then:
 
 1. **Reboot** (only if `reboot_switch` is set; an `if:`, D41): `switch.turn_off`, then `switch.turn_on` on the reboot
    switch (writes 0, then 1; D8). Wait `reboot_settle` (10 s).
-2. **Clear**: press every `clear_buttons` entity (D9). Which buttons belong there is Q4 (D45).
+2. **Clear**: press every `clear_buttons` entity, over-current and heat alarm (D9, D45).
 3. **Latch check**: wait **35 s** (fixed), longer than the device's 30-s repeat of a fault it still holds (§2.2). If a
    fault sensor reads `on` now, the attempt fails with `r` = `fault`, and the heater is **not** switched on (A4,
    D11, D44).
@@ -335,7 +335,7 @@ templates treat `[]`, `""` and none alike. Optional steps are `if:`/`choose` con
 | `heater_switch` | entity, domain `switch` | required | The heater relay |
 | `over_current_sensor` | entity, domain `binary_sensor` | required | |
 | `overheat_sensor` | entity, domain `binary_sensor` | `[]` (none) | |
-| `clear_buttons` | entity, domain `button`, multiple | `[]` | Pressed at step 2. The Z-Wave "Idle … status" buttons. Whether the heat-alarm one belongs here is Q4 (D45) |
+| `clear_buttons` | entity, domain `button`, multiple | `[]` | Pressed at step 2. The Z-Wave "Idle … status" buttons, the heat-alarm one included (Q4.a1, D45) |
 | `reboot_switch` | entity, domain `switch` | `[]` (no reboot step) | Z-Wave "Device Reboot" |
 | `node_status_sensor` | entity, domain `sensor` | `[]` | Z-Wave "Node status"; `dead` means unreachable |
 | `wanted_entity` | entity, domains `input_boolean`, `binary_sensor`, `switch` | `[]` | W-9's seam (D20). Empty: the switch at the trip decides |
@@ -478,8 +478,8 @@ otherwise reload):
 2. Install `automation/hot_tub_heater_recovery.yaml` under `/config/blueprints/automation/jmgiaever/`.
 3. Create the helper `input_text.hot_tub_heater_recovery` (name "Hot tub heater recovery", **max 255**, mode text, no
    initial value) through the helper storage collection (the same websocket call the UI makes). Read back its `max`.
-4. If Q4 is answered "clear the overheat too": enable `button.ground_floor_hot_tub_heating_idle_heat_alarm_heat_sensor_status`
-   (an entity-registry change, covered by the deploy go). Otherwise leave it disabled (D45).
+4. Enable `button.ground_floor_hot_tub_heating_idle_heat_alarm_heat_sensor_status` (an entity-registry change,
+   covered by the deploy go; Q4.a1, D45).
 5. Run acceptance step S1 (the simulation preflight) **before** the instance exists.
 6. Add the instance to `automations.yaml` with the §9.1 inputs, or with the test inputs if S1 failed (D46),
    `check_config`, `automation.reload`.
@@ -491,7 +491,7 @@ otherwise reload):
 | `heater_switch` | `switch.ground_floor_hot_tub_heating` |
 | `over_current_sensor` | `binary_sensor.ground_floor_hot_tub_heating_over_current_detected` |
 | `overheat_sensor` | `binary_sensor.ground_floor_hot_tub_heating_overheat_detected` |
-| `clear_buttons` | `button.ground_floor_hot_tub_heating_idle_power_management_over_current_status`, plus the heat-alarm idle button if Q4 says so |
+| `clear_buttons` | `button.ground_floor_hot_tub_heating_idle_power_management_over_current_status`, `button.ground_floor_hot_tub_heating_idle_heat_alarm_heat_sensor_status` (Q4.a1) |
 | `reboot_switch` | `switch.ground_floor_hot_tub_heating_device_reboot` |
 | `node_status_sensor` | `sensor.ground_floor_hot_tub_heating_node_status` |
 | `wanted_entity` | `[]` until W-9 |
@@ -577,7 +577,7 @@ time they happen (D51).
 | D42 | **The watch also waits for the heater's `on` → `off` (his `off` → cancel, unless a fault follows within the grace). With `wanted_entity` set: every tick in `wait`/`probe`/`dead` cancels when it reads `off`, R3 and step 4 check it, and its trigger has `from: "on"`** *(review I1, accepted)* | `mode: single` drops both cancel triggers during an attempt. Draft 2 then read his `off` as a failed attempt and switched the heater on again a minute later, which is anti-goal A1. `from: "on"` keeps a template `wanted_entity` coming back `unavailable → off` from cancelling |
 | D43 | **Every transition writes the helper before its message; messages are best-effort** *(review I6, accepted)* | `continue_on_error` re-raises `ServiceNotFound` (`helpers/script.py:140-147`). A renamed notify service would otherwise abort the run before the write, and R12 would re-send the limit message and abort again every minute |
 | D44 | **Step 3 waits 35 s (fixed) after the clear before it checks the faults** *(review I5; my call)* | Longer than the device's 30-s repeat of a fault it still holds (§2.2), so the check means "the device re-asserted", whether or not the sensor has a clear button. It costs 33 s per attempt. A still-latched over-current now fails before the heater is switched on, instead of during the watch |
-| D45 | **Whether the heat-alarm idle button goes into `clear_buttons` is his call (Q4). Working assumption until he answers: it does (Q4 option 1)** *(review I5; open)* | With it, an overheat the device has stopped reporting can recover, as he chose in Q1, and D44 guards against one it still holds. Without it, overheat recovers only if the device idles the alarm itself (V2, unknown). If it never does, every attempt fails at step 3, the limit message comes, and he must clear it by hand. Q4 decides deploy step 4 and §9.1. The blueprint is the same either way |
+| D45 | **The heat-alarm idle button goes into `clear_buttons`; at Hytta the deploy enables it** *(review I5; his answer Q4.a1, card decision 4: "Clear it, wait 35 s, then restart")* | With it, an overheat the device has stopped reporting can recover, as he chose in Q1, and D44 guards against one it still holds. Without it, overheat recovers only if the device idles the alarm itself (V2, unknown). If it never does, every attempt fails at step 3, the limit message comes, and he must clear it by hand. Q4 decides deploy step 4 and §9.1. The blueprint is the same either way |
 | D46 | **Acceptance first tests whether the idle button resets a REST-posted trip (S1); if not, S3–S9 run on a test instance whose fault sensor is a template binary sensor over an `input_boolean`, with a template button as its clear, and the real heater, reboot switch and node status** *(review I7, accepted)* | A posted `on` that the clear does not reset makes step 3 fail and leaves the heater off at the cabin. The fallback keeps every real device command in the test |
 | D47 | **Every acceptance step from S3 starts from `idle` with the simulated sensors `off`, and checks the heater afterwards. S4 waits 30 s after the `off` and posts the sensor `off` before switching back on. S6's expectations follow from R12** *(review I7, accepted)* | Draft 2's S3 left a simulated `on` in place, so switching the heater back on started an episode by design. Its S4 assumed a fresh episode while the first part still held the episode in `probe` |
 | D48 | **The trip grace applies only on the trigger path; the tick path (D6) needs the switch to read `on` (or `wanted_entity` `on`)** *(review I2, accepted)* | `last_changed` is reset when HA starts and when the node returns. A first tick within 10 s of the switch entity's creation would otherwise read a heater he had switched off as "turned off 4 s ago" and switch it on |
@@ -652,10 +652,8 @@ M52–M64 are new in draft 3.
 
 ## 15. Open questions (on the W-8 card, to him)
 
-- **Q4 (D45): the overheat clear button.** 1. Clear the overheat alarm too, and wait 35 s to see whether the puck
-  reports it again before switching on (working assumption). 2. Never clear the overheat alarm. An overheat then
-  recovers only if the puck itself reports it gone. If it never does, you get the limit message and must clear it by
-  hand.
+- **Q4 (D45): the overheat clear button. Answered** (card decision 4, Q4.a1): option 1, "Clear it, wait 35 s, then
+  restart".
 - **Q5 (D54): the `recovered` message.** 1. One message, once the heater has run for an hour without a fault (working
   assumption). 2. Also a short "back on, watching it" message as soon as a restart after the limit message holds for
   a minute, then the hour message.
