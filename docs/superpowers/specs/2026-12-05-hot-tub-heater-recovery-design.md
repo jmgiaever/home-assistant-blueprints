@@ -5,6 +5,9 @@
 finding is answered in §14, finding → change) and its scoped re-review of draft 3 (`…-w8-spec-rereview.md`, `24fd6a0`,
 *approve with changes*; N1–N12 answered in §16). Q4 and Q5 are answered (card decisions 4 and 5; §15). Branch
 `spec/w8-hot-tub-recovery`, based on `master` at `ec2ddb0`.
+**Amendment 1** (after his approval at `c1a55a3`; §17): D57–D61 record the plan's calls P1, P2, P6, P7 and P8, as
+the plan review asked (`docs/superpowers/reviews/2026-12-05-w8-plan-review.md`, `8a477c6`, m1 and I4). They need
+the controller's re-approval; nothing else in the approved text changes.
 **Classification:** bounded. One new automation blueprint and one helper. Existing files change only for the house
 style: a README section (import badge, inputs, how to stop an episode) and this blueprint's mutation list beside
 `tests/test_32_mutation_check.py` (m8).
@@ -12,8 +15,8 @@ style: a README section (import badge, inputs, how to stop an episode) and this 
 **Sources:** his words on the W-8 card (2026-12-03), his answers Q1–Q3 (card decisions 1–3), and the controller's
 proposals in its Q1 message, which he did not correct (marked *controller's proposal* below). The evidence in §2 is
 read-only: HA history over REST, the zwave-js-ui journal and network cache over the SSH master, and the HA source in
-the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D56, tests T1–T44 and acceptance steps
-S1–S11.
+the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D61 (D57–D61: amendment 1), tests T1–T44
+and acceptance steps S1–S11.
 
 ## 1. Why
 
@@ -216,7 +219,7 @@ one JSON object (D2, D3):
 | `told` | messages already sent this episode: any of `limit`, `dead`, `stop`. Each is sent once (D23) |
 | `k`, `k0` | episodes started since `k0`, the start of the current 24-h window. Kept in `idle` too (D53) |
 
-`idle` is written as `{"p":"idle","k":…,"k0":…}`. The longest object, with `n` = 12, all three `told` entries and
+`idle` is written as `{"p":"idle","k":…,"k0":…}`, plus `r` after R10 or a cancel (D59). The longest object, with `n` = 12, all three `told` entries and
 `r` = `cancel`, is about 180 characters, under the 255 the helper must allow (D40). A `k` or `k0` that is missing
 (as in a hand-written `{"p":"idle"}`, §5.6) means 0 and now (review N8).
 
@@ -235,7 +238,7 @@ happens **before** the message (D43). R-numbers are referenced by tests.
 
 | # | From | Event | Condition | To | Effects |
 |---|---|---|---|---|---|
-| R1 | idle | trip (trigger path, or a tick that reads a fault `on`) | wanted (trigger path or tick path, §5.1) | wait | `n`=0, `c`=cause, `t0`=`tt`=now, `due`=now + cool-off(c): `oc` → `cooloff_over_current` (60 s), `oh` → `cooloff_overheat` (10 min). `k`/`k0` advance; message `repeat` when `k` reaches `attempt_limit` (D53) |
+| R1 | idle | trip (trigger path, or a tick that reads a fault `on`) | wanted (trigger path or tick path, §5.1) | wait | `n`=0, `c`=cause, `t0`=`tt`=now, `due`=now + cool-off(c): `oc` → `cooloff_over_current` (60 s), `oh` → `cooloff_overheat` (10 min). `k`/`k0` advance; message `repeat` when `k` reaches max(`attempt_limit`, 2) (D53, D61) |
 | R2 | idle | trip | not wanted | idle | nothing. **Never** switches anything (A1) |
 | R3 | wait | tick, now ≥ `due` | reachable and wanted | try | runs the attempt (§5.3) |
 | R4 | wait | tick, now ≥ `due` | not reachable | dead | message `dead` if not told (D19) |
@@ -269,7 +272,9 @@ guard, D17), and reads it back (D40). Then:
 3. **Latch check**: wait **35 s** (fixed), longer than the device's 30-s repeat of a fault it still holds (§2.2). If a
    fault sensor reads `on` now, the attempt fails with `r` = `fault`, and the heater is **not** switched on (A4,
    D11, D44).
-4. **Off and on**: if `wanted_entity` is set and reads `off`, cancel (R5) and stop. Otherwise note `t_off` = now,
+4. **Off and on**: if the helper no longer holds this attempt's `try` object (a hand edit), stop with no command
+   and no write; checked again before the outcome write (D58). If `wanted_entity` is set and reads `off`, cancel
+   (R5) and stop. Otherwise note `t_off` = now,
    `switch.turn_off` the heater, wait `toggle_gap` (3 s), and switch it on.
 5. **Watch** for `watch` (60 s), with one `wait_for_trigger` on (a) the fault sensors going `on` and (b) the heater
    switch going `on` → `off` (D42):
@@ -313,7 +318,7 @@ A due time *t* is acted on at the first tick in [*t*, *t* + 60 s): a tick at sec
 
 | Phase when HA restarts or the automation reloads | What happens |
 |---|---|
-| idle | Nothing. If a fault reads `on` after the restart and the switch reads `on` (or `wanted_entity` does), the next tick starts an episode (R1, tick path, no grace: D48) |
+| idle | Nothing. If a fault reads `on` after the restart and the switch reads `on` (or `wanted_entity` does), the next tick starts an episode (R1, tick path, no grace: D48), unless the helper holds a hand-written `{"p":"idle"}` (D57) |
 | wait | The helper is restored. The next tick after `due` runs the attempt (R3) |
 | try | The run was killed, possibly with the heater switched off. The stale guard runs out at most `reboot_settle` + 35 s + `toggle_gap` + `watch` + 120 s after the attempt started; the next tick (up to 60 s later) counts it as a failure and schedules the next attempt (R12) |
 | probe | Every tick reads the faults (R8, D52). The first tick after `due` decides (R10, R10u, R10f) |
@@ -328,7 +333,8 @@ handles everything a start trigger would (D13).
 R5 needs an `on` → `off` from the heater, which a dead node cannot report, and in `wait` after a step-3 failure the
 switch may already read `off`. An episode in `dead` has no time bound: when the node returns days later, the next
 attempt switches the heater on (D35). So the `limit` and `dead` messages and the README say how to stop it (D55):
-**set the helper to `{"p":"idle"}`**, which ends the episode. **Turning the automation off only pauses it**: the
+**set the helper to `{"p":"idle"}`**, which ends the episode. The stop holds while a fault still reads `on`: the tick
+does not start a new episode from it until no fault reads `on`, and a new trip still starts one (D57). **Turning the automation off only pauses it**: the
 helper keeps the episode, and when the automation is turned on again the next attempt can switch the heater on. With
 `wanted_entity` set, turning that `off` also ends it.
 
@@ -385,7 +391,7 @@ does not create one. The helper guard's notification (`…_helper`, D40) is sepa
 | `dead` | first time an episode finds the node unreachable, once | "{heater}: {cause}, but the Z-Wave device does not answer. Recovery is paused until it is back, and then it switches the heater on again. To end it, set {helper} to {"p":"idle"}; turning the automation off only pauses it." |
 | `stop` | episode cancelled, only if `limit` or `dead` was told | "{heater}: switched off, so recovery has stopped." |
 | `recovered` | success, only if `limit` or `dead` was told | "{heater} has run for {hold_window} min without a fault after {n} restarts." (D54; Q5.a1) |
-| `repeat` | the `attempt_limit`-th episode within 24 h, once per window | "{heater}: {k} faults in the last 24 h. Something keeps tripping it." (counted at each episode start, cancelled ones and ones that reached the limit included; review N8) |
+| `repeat` | the max(`attempt_limit`, 2)-th episode within 24 h, once per window (D61) | "{heater}: {k} faults in the last 24 h. Something keeps tripping it." (counted at each episode start, cancelled ones and ones that reached the limit included; review N8) |
 
 There is no early "back on" note: Q5.a1 (card decision 5) chose one message after an hour without a fault.
 
@@ -413,7 +419,9 @@ that itself (*controller's proposal*):
   without a fault is the thermostat's business.
 - When the thermostat lands it sets `wanted_entity` on this instance. Nothing else here changes. If W-9 turns the
   heater off while a fault is latched and later wants it on, the fault still reads `on` (it was never cleared), so
-  the next tick starts a new episode (R1, tick path) and recovery runs.
+  the next tick starts a new episode (R1, tick path) and recovery runs. A cancel writes a normal idle, so this path
+  is unchanged by D57. **After his hand stop** (`{"p":"idle"}`, D57), however, the tick does not start that episode
+  while the fault reads `on`: recovery resumes only after the fault reads `off` and trips again.
 
 ## 8. Tests
 
@@ -480,7 +488,7 @@ Each test names the mutations it must kill. The plan adds a mutation list for th
 | T41 | **Message variables.** `notify_actions` records its variables: `recovery_event`, `recovery_message`, `attempts`, `cause` and `heater` hold the expected values for `limit` and `recovered` | M58 a variable missing or wrong |
 | T42 | **Repeat trips.** Three episodes within 24 h, each recovering silently → one `repeat` message at the third, none at the fourth; a trip 24 h after `k0` starts a new window | M57 no counter; M64 a `repeat` message at every episode past the threshold |
 | T43 | **Off before the fault (two-sided grace).** In `wait`, the switch reports `off` 4 s **before** an overheat trip → no cancel; the trip updates `c` (R5b) | M60 cancel without waiting `trip_grace` for a fault |
-| T44 | **The reboot's late `off`.** A step-3 failure; the device's `off` (from the reboot) arrives 6 s after the attempt ends, in `wait` → no cancel | M59 no `te` grace |
+| T44 | **The reboot's late `off`.** An attempt that ends `notup` (D60; draft 4 said a step-3 failure); the device's `off` (from the reboot) arrives 6 s after the attempt ends, in `wait` → no cancel | M59 no `te` grace |
 
 ## 9. Deployment and acceptance at Hytta
 
@@ -603,10 +611,15 @@ time they happen (D51).
 | D50 | **`te`, the end of the latest attempt, is a second reference for the own-`off` grace** *(review m2, accepted)* | After a step-3 failure the reboot's own `off` can arrive in `wait` on a weak mesh (1 Dec: 7 s after the reboot) and would read as his `off` |
 | D51 | **Each attempt's outcome is kept in the helper as `r`** *(review m3, accepted)* | The recorder keeps why each attempt ended. The follow-ups for the first real trip and dead-node episode read the helper's history, not traces |
 | D52 | **In `probe`, every tick reads the fault sensors; a fault `on` is a trip (R8)** *(review m4, accepted)* | Catches a fault that came back as `unavailable → on` at once, not only at the hold window's end, and gives M41 a killer through T27's `tt` |
-| D53 | **A 24-h episode counter (`k`, `k0`) kept in `idle`, counted at each episode start (cancelled and limit-reaching episodes included); one `repeat` message, with a neutral text, when the `attempt_limit`-th episode starts within the window. A missing `k`/`k0` means 0 and now** *(review m6; my call; text and counting stated in draft 4, review N8)* | A heater that trips every 61–70 min recovers silently every time (each episode ends before the next trip). This bounds that loop to one message a day without changing the episode rules. Draft 3's text ("each one recovered by itself") was not always true |
+| D53 | **A 24-h episode counter (`k`, `k0`) kept in `idle`, counted at each episode start (cancelled and limit-reaching episodes included); one `repeat` message, with a neutral text, when the `attempt_limit`-th episode starts within the window. A missing `k`/`k0` means 0 and now** (the threshold has a floor of 2: D61) *(review m6; my call; text and counting stated in draft 4, review N8)* | A heater that trips every 61–70 min recovers silently every time (each episode ends before the next trip). This bounds that loop to one message a day without changing the episode rules. Draft 3's text ("each one recovered by itself") was not always true |
 | D54 | **One `recovered` message, once the heater has run for `hold_window` min without a fault; the text says so. No early "back on" note** *(review m6; his answer Q5.a1, card decision 5: "One message after an hour without a fault")* | Q2 says to message him "when it recovers". The hold window delays the message by an hour, so the text says what it means, and "fixed" then means fixed |
 | D55 | **The `limit` and `dead` texts and the README say how to end an episode: set the helper to `{"p":"idle"}`. Turning the automation off only pauses it** *(review m7, N9)* | A dead node cannot report the `off` that R5 needs, and `dead` has no time bound: the next attempt after a return switches the heater on (D35). A paused episode resumes when the automation is turned on again |
 | D56 | **The work includes a README section (import badge, inputs, stopping an episode) and this blueprint's mutation list run by `tests/test_32_mutation_check.py`** *(review m8, accepted)* | The house style. Draft 2's "nothing existing changes" was wrong |
+| D57 | **A hand-written `{"p":"idle"}` (an idle without `k`, which only a hand edit writes) holds while a fault reads `on`: the tick path does not start an episode from it until no fault reads `on`, and then the tick rewrites it as a normal idle (`k` 0, `k0` now). A new `off` → `on` trip still starts an episode** *(amendment 1: plan call P1; plan review m1)* | As draft 4 specified it, his stop (§5.6, D55) did not hold in exactly the cases the `limit` and `dead` messages are sent for. After a failed attempt the over-current sensor still reads `on` (stale, §2.2) and so does the switch, so the next tick started a new episode (D6); with a dead node that episode went `dead` again and sent `dead` again. **Side effect on §5.5 and §7:** after a hand stop, the tick-path start (the §5.5 idle row, and §7's path where W-9 wants the heater on while a fault is still latched) waits until the fault reads `off`. A cancel (R5) writes a normal idle with `k`, so §7's path after a W-9 `off` is unchanged |
+| D58 | **An attempt yields to a hand edit: if the helper no longer holds this attempt's `try` object, the run stops with no command and no write. Checked at step 4, before the heater `off`, and again before the outcome write** *(amendment 1: plan call P2)* | Only a hand edit can change the helper during `try` (`mode: single`). Without the check, a stop written during the attempt's ~110 s is overwritten by the outcome, and the heater is switched off and on after his stop |
+| D59 | **An idle that ends an episode keeps its outcome: R10 writes `{"p":"idle","r":"held","k":…,"k0":…}`, a cancel `"r":"cancel"`. An idle from an unusable helper (R13) or from D57's rewrite has no `r`** *(amendment 1: plan call P6)* | T1 ("`r` history `held`") and T32 ("`r` = `cancel`") read `r` from an idle helper, while §5.2 wrote idle as `p`, `k` and `k0` only. D51 wants the recorder to show how each attempt ended, and this keeps that true at an episode's end. The longest object stays under 255 |
+| D60 | **T44's attempt ends `notup` (the heater's `off` and `on` both fail), not with a step-3 failure** *(amendment 1: plan call P7)* | D49 sets `tt` at a `fault` or `trip` failure, so after a step-3 failure the grace from `tt` already covers the reboot's late `off`, and M59 (no `te` grace) would survive. Only `notup` leaves `tt` at the old trip. T44's intent (a late own `off` in `wait` does not cancel) is unchanged |
+| D61 | **The `repeat` message needs at least 2 faults: it is sent when `k` reaches max(`attempt_limit`, 2)** *(amendment 1: plan call P8, the controller's call on plan review I4, option a)* | With `attempt_limit` 1, D53 as written sent "1 faults in the last 24 h. Something keeps tripping it." at the first trip of every day, the noise A2 is meant to prevent. With the floor, a limit of 1 sends it at the second fault in 24 h |
 
 ## 11. Left to the builder
 
@@ -696,3 +709,20 @@ M52–M64 are new in draft 3.
 | N10 "went `on` → `off`" not readable | §5.1 says `off` with `last_changed` within 10 s, and accepts the residual |
 | N11 traces short-lived | S3 reads the trace at once or the logbook; T24 allows `failed_single` traces, `current` ≤ 1 is the killer |
 | N12 stale text | D2 (180 chars), D5 bold text, D1 rewritten, D13 (35-s check), D32 (S5, S6), §2.3 (button exists), S1 (`overheat_sensor` empty), §11 `visible:` tip |
+
+## 17. Amendment 1 (after his approval at `c1a55a3`): the plan's calls as decisions
+
+The plan review (`docs/superpowers/reviews/2026-12-05-w8-plan-review.md`, branch `review/w8-spec`, `8a477c6`, finding
+m1) asked for the plan's behaviour calls to be recorded here, and the controller chose option (a) of finding I4 as
+plan call P8. They are D57–D61 (§10). The controller re-approves them; the rest of the approved text is unchanged.
+
+| Plan call | Decision | What changed in this file |
+|---|---|---|
+| P1 a hand stop holds | D57 | §5.5 idle row, §5.6, §7 (the side effect) |
+| P2 an attempt yields to a hand edit | D58 | §5.3 step 4 |
+| P6 an idle that ends an episode keeps `r` | D59 | §5.2 (`idle` shape) |
+| P7 T44 ends `notup` | D60 | T44 |
+| P8 `repeat` needs at least 2 faults | D61 | R1, §6.2 `repeat` row, D53 |
+
+P3 (notification ids from the heater switch), P4 (decision order in `probe`) and P5 (the fake's clear buttons work
+while dead) stay plan calls: they fill builder latitude (§11) or the test fake, and change no behaviour he would see.
