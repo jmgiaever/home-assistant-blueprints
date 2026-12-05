@@ -8,6 +8,9 @@ finding is answered in §14, finding → change) and its scoped re-review of dra
 **Amendment 1** (after his approval at `c1a55a3`; §17): D57–D61 record the plan's calls P1, P2, P6, P7 and P8, as
 the plan review asked (`docs/superpowers/reviews/2026-12-05-w8-plan-review.md`, `8a477c6`, m1 and I4). They need
 the controller's re-approval; nothing else in the approved text changes.
+**Amendment 2** (§18): D57 corrected after the re-review (`docs/superpowers/reviews/2026-12-05-w8-plan-rereview.md`,
+`f70f380`, finding A1), as the controller ruled (option a): a hand stop also ends when the heater switch (or
+`wanted_entity`) is switched on after it. §17 names the plan-only ids (re-review a1). Reviewer slot 4 re-approves it.
 **Classification:** bounded. One new automation blueprint and one helper. Existing files change only for the house
 style: a README section (import badge, inputs, how to stop an episode) and this blueprint's mutation list beside
 `tests/test_32_mutation_check.py` (m8).
@@ -15,7 +18,7 @@ style: a README section (import badge, inputs, how to stop an episode) and this 
 **Sources:** his words on the W-8 card (2026-12-03), his answers Q1–Q3 (card decisions 1–3), and the controller's
 proposals in its Q1 message, which he did not correct (marked *controller's proposal* below). The evidence in §2 is
 read-only: HA history over REST, the zwave-js-ui journal and network cache over the SSH master, and the HA source in
-the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D61 (D57–D61: amendment 1), tests T1–T44
+the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D61 (D57–D61: amendment 1; D57 corrected by amendment 2), tests T1–T44
 and acceptance steps S1–S11.
 
 ## 1. Why
@@ -318,7 +321,7 @@ A due time *t* is acted on at the first tick in [*t*, *t* + 60 s): a tick at sec
 
 | Phase when HA restarts or the automation reloads | What happens |
 |---|---|
-| idle | Nothing. If a fault reads `on` after the restart and the switch reads `on` (or `wanted_entity` does), the next tick starts an episode (R1, tick path, no grace: D48), unless the helper holds a hand-written `{"p":"idle"}` (D57) |
+| idle | Nothing. If a fault reads `on` after the restart and the switch reads `on` (or `wanted_entity` does), the next tick starts an episode (R1, tick path, no grace: D48), unless the helper holds a hand-written `{"p":"idle"}` (D57). A restart does not end that stop: only the switch (or `wanted_entity`) going `off` → `on` does, or no fault reading `on` |
 | wait | The helper is restored. The next tick after `due` runs the attempt (R3) |
 | try | The run was killed, possibly with the heater switched off. The stale guard runs out at most `reboot_settle` + 35 s + `toggle_gap` + `watch` + 120 s after the attempt started; the next tick (up to 60 s later) counts it as a failure and schedules the next attempt (R12) |
 | probe | Every tick reads the faults (R8, D52). The first tick after `due` decides (R10, R10u, R10f) |
@@ -333,8 +336,12 @@ handles everything a start trigger would (D13).
 R5 needs an `on` → `off` from the heater, which a dead node cannot report, and in `wait` after a step-3 failure the
 switch may already read `off`. An episode in `dead` has no time bound: when the node returns days later, the next
 attempt switches the heater on (D35). So the `limit` and `dead` messages and the README say how to stop it (D55):
-**set the helper to `{"p":"idle"}`**, which ends the episode. The stop holds while a fault still reads `on`: the tick
-does not start a new episode from it until no fault reads `on`, and a new trip still starts one (D57). **Turning the automation off only pauses it**: the
+**set the helper to `{"p":"idle"}`**, which ends the episode. The stop holds while a fault still reads `on` and nobody
+switches the heater on: the tick does not start a new episode from it. It ends when no fault reads `on`, or when the
+heater switch (or `wanted_entity`, when set) goes `off` → `on` after the stop. Then the normal idle rules apply, so a
+fault that still reads `on` with the heater `on` starts one normal episode at the next tick (D48), which clears the
+stale copy and re-arms recovery. A new trip during the stop starts one only if its sensor goes `off` → `on`, which a
+stale `on` cannot (D57). **Turning the automation off only pauses it**: the
 helper keeps the episode, and when the automation is turned on again the next attempt can switch the heater on. With
 `wanted_entity` set, turning that `off` also ends it.
 
@@ -403,7 +410,9 @@ outcome code `r`, so the helper's history in the recorder is the record of every
 
 `mode: single`, `max_exceeded: silent` (D1). Triggers: each fault sensor `from: "off"` `to: "on"` (ids `oc`, `oh`),
 the heater switch `from: "on"` `to: "off"` (id `off`), `wanted_entity` `from: "on"` `to: "off"` (id `unwanted`),
-`node_status_sensor` `to: "alive"` (id `alive`), and `time_pattern` `minutes: "/1"` (id `tick`). The `from:` filters
+`node_status_sensor` `to: "alive"` (id `alive`), the heater switch and `wanted_entity` `from: "off"` `to: "on"`
+(ids `rearm_heater`, `rearm_wanted`; they end a hand stop, D57), and `time_pattern` `minutes: "/1"` (id `tick`). The
+`from:` filters
 mean that an entity coming back from `unavailable` fires none of them (D35). An empty optional input gives a trigger
 with `entity_id: []`, which validates and never fires (D41).
 
@@ -420,8 +429,9 @@ that itself (*controller's proposal*):
 - When the thermostat lands it sets `wanted_entity` on this instance. Nothing else here changes. If W-9 turns the
   heater off while a fault is latched and later wants it on, the fault still reads `on` (it was never cleared), so
   the next tick starts a new episode (R1, tick path) and recovery runs. A cancel writes a normal idle, so this path
-  is unchanged by D57. **After his hand stop** (`{"p":"idle"}`, D57), however, the tick does not start that episode
-  while the fault reads `on`: recovery resumes only after the fault reads `off` and trips again.
+  is unchanged by D57. **After his hand stop** (`{"p":"idle"}`, D57), the tick does not start that episode while the
+  fault reads `on` and nobody switches the heater on. W-9 switching `wanted_entity` (or, without it, the heater) `off` →
+  `on` ends the stop, and the next tick starts the episode, so recovery runs.
 
 ## 8. Tests
 
@@ -615,7 +625,7 @@ time they happen (D51).
 | D54 | **One `recovered` message, once the heater has run for `hold_window` min without a fault; the text says so. No early "back on" note** *(review m6; his answer Q5.a1, card decision 5: "One message after an hour without a fault")* | Q2 says to message him "when it recovers". The hold window delays the message by an hour, so the text says what it means, and "fixed" then means fixed |
 | D55 | **The `limit` and `dead` texts and the README say how to end an episode: set the helper to `{"p":"idle"}`. Turning the automation off only pauses it** *(review m7, N9)* | A dead node cannot report the `off` that R5 needs, and `dead` has no time bound: the next attempt after a return switches the heater on (D35). A paused episode resumes when the automation is turned on again |
 | D56 | **The work includes a README section (import badge, inputs, stopping an episode) and this blueprint's mutation list run by `tests/test_32_mutation_check.py`** *(review m8, accepted)* | The house style. Draft 2's "nothing existing changes" was wrong |
-| D57 | **A hand-written `{"p":"idle"}` (an idle without `k`, which only a hand edit writes) holds while a fault reads `on`: the tick path does not start an episode from it until no fault reads `on`, and then the tick rewrites it as a normal idle (`k` 0, `k0` now). A new `off` → `on` trip still starts an episode** *(amendment 1: plan call P1; plan review m1)* | As draft 4 specified it, his stop (§5.6, D55) did not hold in exactly the cases the `limit` and `dead` messages are sent for. After a failed attempt the over-current sensor still reads `on` (stale, §2.2) and so does the switch, so the next tick started a new episode (D6); with a dead node that episode went `dead` again and sent `dead` again. **Side effect on §5.5 and §7:** after a hand stop, the tick-path start (the §5.5 idle row, and §7's path where W-9 wants the heater on while a fault is still latched) waits until the fault reads `off`. A cancel (R5) writes a normal idle with `k`, so §7's path after a W-9 `off` is unchanged |
+| D57 | **A hand-written `{"p":"idle"}` (an idle without `k`, which only a hand edit writes) holds while a fault reads `on` and nobody switches the heater on: the tick path does not start an episode from it. The stop ends (the helper becomes a normal idle, `k` 0, `k0` now) at the first tick at which no fault reads `on`, or when the heater switch (or `wanted_entity`, when set) goes `off` → `on` after it (triggers `rearm_heater`, `rearm_wanted`). Then the normal idle rules apply: a fault that still reads `on` with the heater `on` starts one normal episode at the next tick (D48). A new trip starts an episode only through its sensor's `off` → `on`** *(amendment 1: plan call P1; plan review m1. Amendment 2: the controller's ruling on re-review A1, option a)* | As draft 4 specified it, his stop (§5.6, D55) did not hold in exactly the cases the `limit` and `dead` messages are sent for. After a failed attempt the over-current sensor still reads `on` (stale, §2.2) and so does the switch, so the next tick started a new episode (D6); with a dead node that episode went `dead` again and sent `dead` again. **Amendment 1 went too far (re-review A1, reproduced):** after `limit` (or `dead`), his stop, HA's over-current copy still `on` (it goes `off` only at a clear), he switches the heater off and on by hand without the clear, and later the device trips for real. The sensor already reads `on`, so the trip fires no trigger, and the tick saw the stop: no episode, no command and no message, the heater unprotected until someone pressed the clear. Now his `on` ends the stop, the next tick starts one normal episode (D48), which clears the stale copy, and the later trip starts an episode as usual (the plan's A1 tests; mutations A1, A1w). **Why a trigger and not `last_changed`:** the ruling reads "switched on after the stop" as the switch's `last_changed` being later than the helper's. An HA restart writes every state afresh (the helper restores its value with a new `last_changed`, and the Z-Wave entities come later; D48 notes the same reset), so after a stop while the node is dead, a restart would end the stop and start an episode that goes `dead` and sends `dead` again: the loop this decision exists to stop (reproduced on the plan's harness, `['dead', 'dead']`; the plan's restart test and mutation A1r pin it). An `off` → `on` trigger fires for his `on` and W-9's, but not for a restart (no old state) or a node coming back (`unavailable` → `on`; its faults then read `unavailable`, not `on`, so the stop has already ended at a tick). **Residual:** an `on` while HA is down, while the automation is off, or during a run (`mode: single`; while a stop holds, runs are ticks of milliseconds) is not seen, and the stop then lasts until no fault reads `on` or the next `off` → `on`. **Side effect on §5.5 and §7:** after a hand stop, the tick-path start (the §5.5 idle row, and §7's path where W-9 wants the heater on while a fault is still latched) waits until the switch or `wanted_entity` goes `off` → `on`, or the fault reads `off`. A cancel (R5) writes a normal idle with `k`, so §7's path after a W-9 `off` is unchanged |
 | D58 | **An attempt yields to a hand edit: if the helper no longer holds this attempt's `try` object, the run stops with no command and no write. Checked at step 4, before the heater `off`, and again before the outcome write** *(amendment 1: plan call P2)* | Only a hand edit can change the helper during `try` (`mode: single`). Without the check, a stop written during the attempt's ~110 s is overwritten by the outcome, and the heater is switched off and on after his stop |
 | D59 | **An idle that ends an episode keeps its outcome: R10 writes `{"p":"idle","r":"held","k":…,"k0":…}`, a cancel `"r":"cancel"`. An idle from an unusable helper (R13) or from D57's rewrite has no `r`** *(amendment 1: plan call P6)* | T1 ("`r` history `held`") and T32 ("`r` = `cancel`") read `r` from an idle helper, while §5.2 wrote idle as `p`, `k` and `k0` only. D51 wants the recorder to show how each attempt ended, and this keeps that true at an episode's end. The longest object stays under 255 |
 | D60 | **T44's attempt ends `notup` (the heater's `off` and `on` both fail), not with a step-3 failure** *(amendment 1: plan call P7)* | D49 sets `tt` at a `fault` or `trip` failure, so after a step-3 failure the grace from `tt` already covers the reboot's late `off`, and M59 (no `te` grace) would survive. Only `notup` leaves `tt` at the old trip. T44's intent (a late own `off` in `wait` does not cancel) is unchanged |
@@ -726,3 +736,19 @@ plan call P8. They are D57–D61 (§10). The controller re-approves them; the re
 
 P3 (notification ids from the heater switch), P4 (decision order in `probe`) and P5 (the fake's clear buttons work
 while dead) stay plan calls: they fill builder latitude (§11) or the test fake, and change no behaviour he would see.
+
+The plan also adds tests and mutations of its own, beyond §8's lists: RF1–RF5, the A1 tests, the T31 and T14
+variants and the P8 test; mutations M67, M68, P1, P2, P8, A1, A1w and A1r. §8 is therefore not the complete list;
+the plan's battery is (re-review a1).
+
+## 18. Amendment 2 (after the re-review of amendment 1): D57 corrected
+
+The re-review (`docs/superpowers/reviews/2026-12-05-w8-plan-rereview.md`, branch `review/w8-spec`, `f70f380`)
+re-approved D58–D61 and not D57 (finding A1, Important): after a hand stop with a stale fault `on`, recovery stayed
+off until someone pressed the clear, silently. The controller ruled option (a). Reviewer slot 4 re-approves this
+amendment; nothing else in the approved text changes.
+
+| Finding | Decision | What changed in this file |
+|---|---|---|
+| A1 a stop disarms the safeguard until a clear | D57: the stop also ends at the switch's (or `wanted_entity`'s) `off` → `on`, by trigger, not by `last_changed` (the restart reason is in D57) | Status line, §5.5 idle row, §5.6, §6.3 triggers, §7, D57 |
+| a1 §8 read as the complete mutation list | — | §17's last paragraph |
