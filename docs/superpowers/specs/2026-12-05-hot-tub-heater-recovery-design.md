@@ -1,13 +1,13 @@
 # Hot tub heater recovery after over-current or overheat (W-8): design
 
-**Status:** draft 1, 2026-12-05, for the builder check and his review. Branch `spec/w8-hot-tub-recovery`, based on
+**Status:** draft 2, 2026-12-05, after the builder check (§13), for his review. Branch `spec/w8-hot-tub-recovery`, based on
 `master` at `ec2ddb0`.
 **Classification:** bounded. One new automation blueprint and one helper. Nothing existing changes.
 **Target:** `automation/hot_tub_heater_recovery.yaml`, one instance at Hytta for the hot tub's heater puck.
 **Sources:** his words on the W-8 card (2026-12-03), his answers Q1–Q3 (card decisions 1–3), and the controller's
 proposals in its Q1 message, which he did not correct (marked *controller's proposal* below). The evidence in §2 is
 read-only: HA history over REST, the zwave-js-ui journal and network cache over the SSH master, and the HA source in
-the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D33, tests T1–T26 and acceptance steps
+the repo's venv. Calls I made myself are marked *(my call)*. Decisions are D1–D37, tests T1–T29 and acceptance steps
 S1–S8.
 
 ## 1. Why
@@ -115,7 +115,9 @@ restart test T13 seeds the restored helper through HA's own `RestoreStateData` l
 - Preventing the trip (moving the bubbles and the lights is his plan) or changing the puck's configuration.
 - Over-voltage (D22), and other faults such as mains disconnected.
 - Reviving a dead node (pinging, re-interviewing, healing). That is the Z-Wave network's problem, not this blueprint's.
-- Power-cut recovery: if the whole cabin or the puck loses power, the puck's own "state after power failure" applies.
+- Power-cut recovery: if the whole cabin or the puck loses power **outside an episode**, the puck's own "state after
+  power failure" applies. Inside an episode the episode wins: when the node is back, the attempt restores the heater
+  (D35).
 - Deciding whether the heater should be on. W-9's thermostat will own that (D20).
 - The filter puck. The blueprint is generic, but only the heater gets an instance now (*controller's proposal*).
 - A notification system. Messages go through an action input until W-7 exists (D24).
@@ -146,13 +148,15 @@ with `restore: true` and still need a second helper for the count).
 ### 5.1 Terms
 
 - **Fault sensors**: the over-current binary sensor (required) and the overheat binary sensor (optional).
-- **Trip**: a fault sensor going `off` → `on`. The tick also counts a fault sensor that already reads `on` (D6).
+- **Trip**: a fault sensor going `off` → `on` (the trigger has `from: "off"`, D35). The tick also counts a fault
+  sensor that already reads `on` (D6). `tt` is the time of the latest trip.
 - **Wanted**: whether the heater should be on. With `wanted_entity` set (W-9's seam, D20): that entity reads `on`.
   Without it: the heater switch reads `on`, or it turned `off` no more than `trip_grace` (10 s, fixed) before the
-  trip (D5).
+  trip (D5). Without `wanted_entity`, *wanted* is latched at the episode start and only a cancel (R5) ends it.
 - **Reachable**: the heater switch is neither `unavailable` nor `unknown`, and, if `node_status_sensor` is set, that
   sensor does not read `dead` (D18).
-- **Episode**: from the first trip while wanted until a success, a cancel or a corrupt-helper reset.
+- **Episode**: from the first trip while wanted until a success (the end of the hold window, R10), a cancel or a
+  corrupt-helper reset. A trip during the hold window belongs to the same episode (D28).
 - **Attempt**: one run of the sequence (§5.3). *n* is the number of attempts started in the episode.
 - **Cause**: `oc` (over-current) or `oh` (overheat), set by the latest trip. When both read `on`, `oh` wins (D7).
 
@@ -162,16 +166,17 @@ with `restore: true` and still need a second helper for the count).
 one JSON object (D2, D3):
 
 ```json
-{"p":"wait","n":2,"due":1796170210,"c":"oc","t0":1796168641,"told":["limit"],"st":1796169970}
+{"p":"wait","n":2,"due":1796170210,"c":"oc","t0":1796168641,"tt":1796169985,"st":1796169970,"told":["limit"]}
 ```
 
 | Key | Meaning |
 |---|---|
 | `p` | phase: `idle`, `wait`, `try`, `probe`, `dead` |
 | `n` | attempts started in this episode |
-| `due` | Unix seconds. `wait`: the next attempt. `probe`: the end of the stable window. `try`: the stale guard (D17). `dead`: unused (0) |
+| `due` | Unix seconds. `wait`: the next attempt. `probe`: the end of the hold window. `try`: the stale guard (D17). `dead`: unused (0) |
 | `c` | cause of the latest trip, `oc` or `oh` |
-| `t0` | episode start (the first trip). Also the reference for `trip_grace` |
+| `t0` | episode start (the first trip) |
+| `tt` | the latest trip; the reference for `trip_grace` (D5) |
 | `st` | start of the current or latest attempt |
 | `told` | messages already sent this episode: any of `limit`, `dead`, `stop`. Each is sent once (D23) |
 
@@ -183,15 +188,16 @@ one JSON object (D2, D3):
 | # | From | Event | Condition | To | Effects |
 |---|---|---|---|---|---|
 | R1 | idle | trip (trigger, or the tick sees a fault `on`) | wanted | wait | `n`=0, `c`=cause, `t0`=now, `due`=now + cool-off(c): `oc` → `cooloff_over_current` (60 s), `oh` → `cooloff_overheat` (10 min) |
-| R2 | idle | trip | not wanted | idle | logbook line only. **Never** switches anything (A1) |
+| R2 | idle | trip | not wanted | idle | nothing. **Never** switches anything (A1) |
 | R3 | wait | tick, now ≥ `due` | reachable | try | runs the attempt (§5.3) |
 | R4 | wait | tick, now ≥ `due` | not reachable | dead | message `dead` if not told (D19) |
-| R5 | wait, probe, dead | wanted turns false (see D21) | — | idle | message `stop` only if `limit` or `dead` was told (D23) |
-| R6 | try | attempt ends with a trip (in the watch) or a fault still `on` before switch-on | — | wait | failure schedule (R9) |
-| R7 | try | attempt ends with no trip in the watch | — | probe | `due` = `st` + `stable_window` (5 min) |
-| R8 | probe | trip | — | wait | failure schedule (R9). His "triggered again within a few minutes of starting" |
+| R5 | wait, probe, dead | wanted turns false: the heater switch goes `on` → `off` later than `tt` + 10 s, or `wanted_entity` goes `off` (D21) | — | idle | message `stop` only if `limit` or `dead` was told (D23) |
+| R5b | wait, dead | trip | — | same | `tt` = now. If the trip is an overheat: `c` = `oh` and, in `wait`, `due` = max(`due`, now + `cooloff_overheat`). Otherwise nothing (D36) |
+| R6 | try | attempt ends with a trip in the watch, a fault still `on` before switch-on, or the heater switch not reading `on` at the end of the watch (D34) | — | wait | failure schedule (R9) |
+| R7 | try | attempt ends with no trip in the watch and the switch reading `on` | — | probe | `due` = `st` + `hold_window` (60 min) |
+| R8 | probe | trip | — | wait | failure schedule (R9). Covers his "triggered again within a few minutes of starting", and later re-trips too (D28) |
 | R9 | (schedule) | after failure number *n* | — | — | delay = `quick_retry` (1 min) if *n* = 1, else `backoff` (10 min); if `c` = `oh`: delay ≥ `cooloff_overheat`. If *n* ≥ `attempt_limit` (3): delay = `slow_retry` (60 min), and message `limit` if not told. `due` = now + delay |
-| R10 | probe | tick, now ≥ `due` | — | idle | success. Message `recovered` if `limit` or `dead` was told (D23); dismiss the persistent notification |
+| R10 | probe | tick, now ≥ `due` | no fault reads `on` (else R8) | idle | success. Message `recovered` if `limit` or `dead` was told (D23); dismiss the persistent notification |
 | R11 | dead | tick or node-status change | reachable | wait | `due` = now (the attempt runs at the next tick). `n` is kept (D19) |
 | R12 | try | tick, now ≥ `due` (stale guard) | — | wait | the attempt was cut off by a restart or reload: counted as a failure (R9) (D17) |
 | R13 | any | helper unparsable | — | idle | `system_log` warning (D4) |
@@ -212,11 +218,15 @@ Written to the helper **before** the first command: `p`=`try`, `n`=*n*+1, `st`=n
 4. **Off and on**: `switch.turn_off` the heater, wait `toggle_gap` (3 s), then switch it on, but only if it is still
    wanted (D21). If it is no longer wanted, the episode is cancelled (R5) and the heater stays off.
 5. **Watch** for `watch` (60 s) with `wait_for_trigger` on the fault sensors going `on`. After the wait, also check the
-   sensors' state, to catch an `on` that came while the wait was being set up. A trip means the attempt failed (R6);
-   otherwise go to `probe` (R7).
+   sensors' state, to catch an `on` that came while the wait was being set up, and check that the heater switch reads
+   `on`. A trip, or a switch that does not read `on`, means the attempt failed (R6); otherwise go to `probe` (R7).
+
+   Power is **not** a success signal: the tub's own thermostat cycles the heater, so 0 W for minutes is normal
+   (§2.2: 0–3 W between 1030–1320 W bursts). An `on` switch with no fault is the best the blueprint can see (D34).
 
 Every service call in 1–4 has `continue_on_error: true`. A call that raises (for example because the node just died)
-does not end the run. The attempt then fails or succeeds on what the sensors show, and the next scheduled step checks
+does not end the run. The attempt then fails or succeeds on what the sensors and the switch show (a heater
+`turn_on` that raises leaves the switch `off`, so the attempt fails), and the next scheduled step checks
 reachability (D18).
 
 ### 5.4 Timings with the defaults
@@ -230,7 +240,7 @@ Over-current with the same load every time (it trips again within the watch at e
 | ≈ 4:30 | attempt 2, trips | wait (due +10 min) |
 | ≈ 16:00 | attempt 3, trips; **limit message** | wait (due +60 min) |
 | ≈ 1:17:00 | attempt 4 … and hourly from then on | |
-| when one holds 5 min | probe ends; **recovered message** | idle |
+| when one holds 60 min | probe ends; **recovered message** | idle |
 
 Due times are checked by a per-minute tick, so every pause runs up to 60 s longer than set (D13).
 
@@ -242,6 +252,7 @@ Due times are checked by a per-minute tick, so every pause runs up to 60 s longe
 | wait | The helper is restored. The next tick after `due` runs the attempt (R3) |
 | try | The run was killed, possibly with the heater switched off. The stale guard runs out at most `reboot_settle` + `toggle_gap` + `watch` + 120 s after the attempt started. The next tick counts it as a failure and schedules the next attempt (R12) |
 | probe | The next tick after `due` declares success (R10). A trip during the probe still fails it (R8) |
+| any, with the node back after a power cut or driver restart | The entities come back from `unavailable`. `unavailable → off` on the switch does not cancel (the trigger has `from: "on"`), and `unavailable → on` on a fault sensor is not a trip trigger (`from: "off"`); the tick reads the states. The episode continues, and the attempt restores the heater (D35) |
 | dead | The next tick checks reachability (R11) |
 
 The tick (`time_pattern`, every minute) is the only clock. There is no separate start trigger: the first tick after
@@ -266,7 +277,7 @@ start handles everything a start trigger would (D13).
 | `reboot_settle` | number, s, 0–120 | **10** | The device answered 7 s after the reboot write on 1 Dec |
 | `toggle_gap` | number, s, 1–30 | **3** | His off/on gap on 1 Dec was 3 s |
 | `watch` | number, s, 10–600 | **60** | His "30 or 60". The re-trip on 1 Dec came 27 s after switch-on |
-| `stable_window` | number, min, 1–60 | **5** | His "within a few minutes of starting". Counted from the attempt's start |
+| `hold_window` | number, min, 5–240 | **60** | How long an attempt must hold before the episode ends. Covers his "within a few minutes of starting" and later re-trips (D28). Counted from the attempt's start |
 | `quick_retry` | number, min, 1–30 | **1** | His "wait about a minute and run the restart sequence once more" |
 | `backoff` | number, min, 1–120 | **10** | His "wait around 10 minutes" |
 | `attempt_limit` | number, 1–10 | **3** | His "three or five". The controller's question used 3 |
@@ -289,15 +300,16 @@ persistent notification per instance (id `hot_tub_recovery_<helper object id>`),
 | `stop` | episode cancelled, only if `limit` or `dead` was told | "{heater}: switched off, so recovery has stopped." |
 | `recovered` | success, only if `limit` or `dead` was told | "{heater} is running again after {n} restarts." |
 
-An episode that recovers before the limit sends **nothing** (A2). Every transition writes a logbook line through
-`logbook.log`, so a silent recovery can still be read afterwards (D25).
+An episode that recovers before the limit sends **nothing** (A2). Every transition writes the helper, so the helper's
+state history in the recorder is the record of a silent recovery (D25).
 
 ### 6.3 Automation settings
 
 `mode: single`, `max_exceeded: silent` (D1). `trace: stored_traces: 20` (my call: a long episode spans many runs).
 Triggers: each fault sensor `to: "on"` (ids `oc`, `oh`), the heater switch `to: "off"` (id `off`),
 `wanted_entity` `to: "off"` (id `unwanted`, only when set), `node_status_sensor` `to: "alive"` (id `alive`, only when
-set), and `time_pattern` `minutes: "/1"` (id `tick`). Triggers on empty inputs are disabled with `enabled:` templates
+set), and `time_pattern` `minutes: "/1"` (id `tick`). The fault triggers have `from: "off"` and the switch trigger
+`from: "on"`, so an entity coming back from `unavailable` fires none of them (D35). Triggers on empty inputs are disabled with `enabled:` templates
 (the cabin lock's pattern) or left out by a template guard. The builder chooses how.
 
 ## 7. The W-9 seam
@@ -321,7 +333,8 @@ clear buttons, and records every call with a timestamp. It mirrors the device as
 sensor `on` and leaves the switch `on`. While latched it re-sends the fault every 30 s, which it models by setting
 `on` again after a clear. The reboot write ends the latch. A `trips_on_switch_on` counter makes the next *k*
 switch-ons trip after a given delay, and `dead()`/`alive()` set the node status sensor (and optionally make the
-switch `unavailable` and the services raise). File numbers start at `test_30_…`.
+switch `unavailable` and the services raise). The tests live in `tests/hot_tub/` (`test_01_…`), as the motion
+blueprint's do in `tests/motion_lights/`, because `test_30`–`test_32` are taken.
 
 Each test names the mutations it must kill. The plan adds a mutation list for this blueprint, as
 `scripts/mutation_check_motion.py` does for the motion blueprint.
@@ -333,11 +346,12 @@ Each test names the mutations it must kill. The plan adds a mutation list for th
 | T3 | **One re-trip in the watch** → next attempt `quick_retry` after the failure (±60 s tick); it succeeds | M6 the first failure uses `backoff` |
 | T4 | **Two failures** → the third attempt comes `backoff` after the second failure, not earlier | M7 every failure uses `quick_retry` |
 | T5 | **Limit.** Every attempt trips. Exactly one `limit` message, at failure 3. Attempt 4 is `slow_retry` after failure 3, attempt 5 another `slow_retry` later. Still one message after attempt 5 | M8 message at every failure; M9 limit off by one (`>` for `≥`); M10 `slow_retry` not applied |
-| T6 | **Recovered after the limit.** Attempt 4 holds → exactly one `recovered` message after the stable window; the persistent notification is dismissed | M11 no recovered message; M12 recovered message sent at the watch end instead of after the probe |
+| T6 | **Recovered after the limit.** Attempt 4 holds → exactly one `recovered` message after the hold window (60 min), none before; the persistent notification is dismissed | M11 no recovered message; M12 recovered message sent at the watch end instead of after the probe |
 | T7 | **Silent recovery.** Attempt 2 holds → no message of any kind | M13 recovered message without a prior `limit`/`dead` |
 | T8 | **Overheat cool-off.** Overheat trip → first attempt not before `cooloff_overheat` (10 min) | M14 overheat uses the over-current cool-off |
 | T9 | **Fault still on after the reboot.** The fake's overheat stays `on` (no clear button). The attempt fails at step 3 and the heater is **not** switched on (only the reboot and clear calls) | M15 drop the step-3 check |
 | T10 | **Trip in the probe.** The attempt passes the watch, then trips at 3 min → counts as failure *n* with the R9 schedule; helper `wait` | M16 success at the watch end (no probe) |
+| T10b | **Recover-trip cycle.** Every attempt passes the watch and trips 30 min later → *n* keeps counting, one `limit` message at failure 3, then hourly. No `recovered` message | M38 `hold_window` short (5 min): each cycle ends the episode and *n* restarts, so the limit is never reached |
 | T11 | **Dead node at the due time.** The node is dead when attempt 2 is due: no heater, reboot or clear calls while dead (advance 3 h); one `dead` message; the node becomes alive → the attempt runs within 60 s, *n* continues | M17 attempt while dead; M18 `dead` message every tick; M19 *n* reset on resume |
 | T12 | **Unavailable switch** (driver restarted while the node is dead): same as T11 with no node status sensor configured | M20 reachability ignores `unavailable` |
 | T13 | **Restart in `wait`.** Seed the helper through HA's `RestoreStateData` load (W-10 pattern) with `p: wait`, `due` in 2 min; start HA → the attempt runs at the first tick after `due` | M21 helper given an initial value / reset at start |
@@ -347,13 +361,16 @@ Each test names the mutations it must kill. The plan adds a mutation list for th
 | T17 | **`wanted_entity` set.** Entity `off`, switch `on`, trip → no episode. Entity `on` with a latched fault → the tick starts an episode. Entity → `off` during the wait → cancel. Entity → `off` during the gap of step 4 → heater stays off | M27 ignore `wanted_entity`; M28 step 4 switches on without re-checking |
 | T18 | **Missed trip.** Helper `idle`, fault already `on`, heater wanted, no trigger → the next tick starts an episode (R1) | M29 the tick does not start episodes |
 | T19 | **Corrupt helper** (`not json`, `unknown`, empty) → treated as `idle`, one warning, no exception | M30 no fallback (template error) |
-| T20 | **Raising calls.** The fake raises on `switch.turn_on` of the heater during an attempt → the run completes, the attempt is judged by the sensors, no unhandled error | M31 drop `continue_on_error` |
+| T20 | **Raising calls.** The fake raises on `switch.turn_on` of the heater during an attempt → the run completes, the switch reads `off`, the attempt **fails** (R6) and the next one is scheduled; no unhandled error | M31 drop `continue_on_error`; M39 success judged by the fault sensors only |
 | T21 | **Reboot switch already `on`** (as at Hytta since 1 Dec) → still off then on (two calls) | M32 only `turn_on` |
 | T22 | **No optional inputs** (no reboot switch, no clear buttons, no overheat, no node status, no wanted entity) → the blueprint loads, and the attempt is just off/on and watch | M33 template errors on empty inputs |
 | T23 | **Overheat failure pause.** An overheat trip in the watch of attempt 1 → the next attempt is ≥ `cooloff_overheat` later, not `quick_retry` | M34 R9 ignores the cause |
 | T24 | **Single run.** Trips and ticks during an attempt start no second run (one attempt's calls only) | M35 `mode: queued`/`parallel` |
 | T25 | **Fault cause precedence.** Both sensors `on` → `c` = `oh` and the 10-min cool-off | M36 `oc` wins |
 | T26 | **Defaults are his numbers.** Parse the blueprint: the defaults in §6.1 | M37 any default changed |
+| T27 | **Node back after a power cut.** Episode in `dead`; the switch and the fault sensor go `unavailable`, then come back as switch `off` and fault `on` (power-failure state) → no `stop` message, no cancel; the next tick runs the attempt, which switches the heater on | M40 the switch trigger without `from: "on"` (cancels); M41 the fault trigger without `from: "off"` (double counting) |
+| T28 | **Trips during `wait`.** An over-current repeat during `wait` changes nothing; an overheat during `wait` sets `c` = `oh` and moves `due` to ≥ now + 10 min. The device's own `off` 3 s after a later trip in `probe` does not cancel | M42 R5b missing; M43 the grace measured from `t0` instead of `tt` |
+| T29 | **Fault still on at the end of the hold window** (it came back as `unavailable → on`, no trigger) → failure, not success | M44 R10 without the fault check |
 
 Every pause in the tests is checked against the tick: an action due at *t* happens in (*t*, *t* + 60 s].
 
@@ -396,12 +413,12 @@ and on, as he does by hand.
 | # | Step | Expected |
 |---|---|---|
 | S1 | **Agent:** after the deploy, check the automation, the helper and the log | instance `on`; helper `{"p":"idle"}`; no repair issue and no blueprint or template error in the log |
-| S2 | **Agent:** simulate an over-current trip with the heater on and the node alive | attempt after 60–120 s; trace shows reboot 0 → 1, clear, off, on; power returns (> 500 W within a minute, if the tub calls for heat); helper `probe`, then `idle` 5 min after the attempt; no message |
+| S2 | **Agent:** simulate an over-current trip with the heater on and the node alive | attempt after 60–120 s; trace shows reboot 0 → 1, clear, off, on; power returns (> 500 W within a minute, if the tub calls for heat); helper `probe`, then `idle` 60 min after the attempt; no message |
 | S3 | **Agent:** simulate a trip with the heater switched off (with his OK to switch it off for 5 min) | no call in the trace; heater stays off; helper `idle`. Switch the heater back on |
 | S4 | **Agent:** simulate a trip, then `automation.reload` before the attempt; then a second trip and a reload during the watch | first: the attempt runs after the reload. Second: after at most `reboot_settle` + `toggle_gap` + `watch` + 120 s, a tick counts the failure and the next attempt runs 1 min later |
 | S5 | **Agent:** simulate a trip in the watch of attempts 1–3 (re-posting `on` after each switch-on) | pauses ≈ 1 and ≈ 10 min; one `limit` message after attempt 3; helper `wait` with `due` ≈ +60 min |
 | S6 | **Him:** the `limit` message from S5 arrives on his phone, and reads clearly | (yours) |
-| S7 | **Agent:** let attempt 4 run without a simulated trip | `recovered` message once, 5 min after attempt 4; persistent notification dismissed |
+| S7 | **Agent:** let attempt 4 run without a simulated trip | `recovered` message once, 60 min after attempt 4; persistent notification dismissed |
 | S8 | **Him:** the `recovered` message arrives on his phone | (yours) |
 
 Not acceptance steps: a real over-current trip and a real dead-node episode. Both are recorded as follow-ups on the
@@ -422,7 +439,7 @@ card, to be checked from the trace the first time they happen.
 | D9 | **Order: reboot, settle, clear, check, off, gap, on. His spoken order was clear → reboot → toggle** *(my call, from the evidence)* | While latched the device re-sends over-current every 30 s until it reboots (§2.2). A clear before the reboot can be undone by the next repeat and then read as a re-trip. His successful second attempt also cleared first, but its repeats had already stopped at the first reboot. The order differs from his words in timing only: all three of his steps run, each one once |
 | D10 | **The heater is switched off, then on (`toggle_gap` 3 s), never only on** | The trip leaves the switch reading `on` with the relay open (§2.2). His words: "toggle it off and on". A bare `turn_on` on a switch HA thinks is on may not close the relay |
 | D11 | **If a fault sensor reads `on` after the reboot and clear, the attempt fails without switching on** *(my call)* | Anti-goal A4. Matters most for overheat, whose clear button may be absent (§2.3): the heater is not switched on into an overheat the device still reports |
-| D12 | **Watch 60 s, then a probe until 5 min after the attempt started; a trip in either counts as a failure** | His "check within 30 or 60 seconds" and "triggered again within a few minutes of starting". The 1 Dec re-trip came after 27 s |
+| D12 | **Watch 60 s, then a probe until `hold_window` after the attempt started; a trip in either counts as a failure** | His "check within 30 or 60 seconds" and "triggered again within a few minutes of starting". The 1 Dec re-trip came after 27 s |
 | D13 | **The tick is the only clock for pauses of a minute or more; the attempt's seconds-long waits (`reboot_settle`, gap, 2-s check, watch) run inside the run** *(my call)* | One path for every scheduled step, so restart behaviour is the same for all (§5.5). The cost is up to 60 s of extra pause, which is well within his "about". Seconds-long waits cannot be resumed after a restart anyway, and R12 covers losing them |
 | D14 | **Failure 1 → `quick_retry` (1 min); failures 2 to limit−1 → `backoff` (10 min); from the limit on → `slow_retry` (60 min)** | His sequence (card details 3–5) and Q2.a1. My reading of "triggered again within a few minutes of starting" is that every failure after the quick retry backs off. A trip inside the probe counts like one in the watch |
 | D15 | **`attempt_limit` default 3, range 1–10** | His "three or five"; the controller's Q2 used 3 and he did not object |
@@ -431,24 +448,28 @@ card, to be checked from the trace the first time they happen.
 | D18 | **Unreachable = switch `unavailable`/`unknown`, or `node_status_sensor` reads `dead`** | §2.1: the entities stay available while the node is dead, so the switch alone cannot tell. The node status sensor is optional to keep the blueprint generic |
 | D19 | **Dead: no attempts and no retries; one `dead` message per episode; resume at the next tick once reachable, keeping *n*** | *Controller's proposal* ("a dead Z-Wave node gets no retries, he gets a message instead, and recovery resumes when the node is alive again"). Keeping *n* stops a flapping node from resetting the limit. The `alive` trigger only makes the resume prompt; the tick alone would also do it |
 | D20 | **`wanted_entity` is the W-9 seam; empty means the switch decides (D5)** | *Controller's proposal*: the thermostat will own the heater's wanted state, and recovery restores it, never forcing `on` on its own authority |
-| D21 | **Cancel: in `wait`, `probe` or `dead`, the heater switch going `off` (outside the D5 grace), or `wanted_entity` going `off`, ends the episode. Inside `try` the switch's `off` is the attempt's own and is ignored; step 4 re-checks wanted before switching on** *(my call)* | Anti-goal A1. During `try` the blueprint cannot tell its own `off` from his, so it checks just before the only `on` it sends. Known gap: without `wanted_entity`, an `off` he sends during the 3-s gap is followed by the attempt's `on` |
+| D21 | **Cancel: in `wait`, `probe` or `dead`, the heater switch going `on` → `off` later than `tt` + 10 s, or `wanted_entity` going `off`, ends the episode. Inside `try` the switch's `off` is the attempt's own and is ignored; step 4 re-checks wanted before switching on** *(my call)* | Anti-goal A1. During `try` the blueprint cannot tell its own `off` from his, so it checks just before the only `on` it sends. Known gap: without `wanted_entity`, an `off` he sends during the 3-s gap is followed by the attempt's `on` |
 | D22 | **Over-voltage is out of scope** *(my call)* | He named over-current and overheat. Over-voltage is a mains condition that a reboot does not fix. A restart into it only stresses the relay |
 | D23 | **At most one `limit`, one `dead`, one `stop` and one `recovered` message per episode. `stop` and `recovered` are sent only after a `limit` or `dead` message** *(my call)* | Anti-goal A2. He asked to hear about failures; if he was never told, a recovery or a cancel needs no message |
 | D24 | **Messages go through a `notify_actions` action input plus one persistent notification, until W-7 exists** | Brief; the cabin lock's pattern (`notify_actions`, `continue_on_error`). W-7 (the unified notification blueprint) is parked |
-| D25 | **Every transition writes a `logbook.log` line** *(my call)* | Silent recoveries leave a readable record without a message (A2) |
+| D25 | **No logbook lines; the helper's recorded history is the record** *(my call; changed after the builder check)* | Every transition writes the helper, so its history shows a silent recovery without a message (A2). `logbook.log` would need the logbook integration, which the harness does not load |
 | D26 | **Overheat recovers automatically; the first attempt waits `cooloff_overheat` (10 min), and every overheat failure waits at least that long** | Q1.a1. The "at least" for later failures is *(my call)*: a heater that just overheated again needs the long cool-off too |
 | D27 | **One instance per device; only the heater at Hytta now** | *Controller's proposal* (the filter puck never tripped). The blueprint is generic |
-| D28 | **The episode ends after a 5-min probe, not at the watch end** | So "triggered again within a few minutes" belongs to the same episode, keeps *n*, and backs off |
+| D28 | **The episode ends after a probe of `hold_window` (60 min) from the attempt's start, not at the watch end** *(my call on the length; changed after the builder check)* | His "triggered again within a few minutes" must belong to the same episode, keep *n* and back off. The builder check found that a short probe (draft 1: 5 min) lets a heater that trips again every 10–30 min loop forever without a message: each episode "recovers" before the limit. The 1 Dec loads (1673 W tripped, 1652 W held) make that cycle plausible. 60 min equals `slow_retry`, so a recover-trip cycle reaches the limit, and a `recovered` message means the heater has held for an hour |
 | D29 | **The heater is switched on only inside an attempt** | W-9 seam (§7) and A1 |
 | D30 | **Acceptance simulates trips by writing the sensor's state over REST; the attempt itself runs for real** *(my call)* | Nobody wants to provoke a real 8-A over-current. The simulated state is overwritten by the next real report, and the clear writes it `off` anyway |
-| D31 | **The tests start at `test_30`; a `FakePuck` reproduces §2.2 (latched 30-s repeats, the switch stays `on`, the reboot ends the latch)** *(my call)* | The fake must fail M2 (clear before the reboot) the way the device would |
+| D31 | **The tests live in `tests/hot_tub/`; a `FakePuck` reproduces §2.2 (latched 30-s repeats, the switch stays `on`, the reboot ends the latch)** *(my call)* | The fake must fail M2 (clear before the reboot) the way the device would |
 | D32 | **No HA restart is part of acceptance; `automation.reload` stands in for it (S4)** *(my call)* | Both kill the run and both restore the helper (a reload does not even need the restore). A cabin restart is disruptive, and T13 covers the restore path on the harness |
 | D33 | **The blueprint's `min_version` is the harness's (2026.10.0)** *(my call)* | It is tested only there. Hytta's 2026.11.1 is newer |
+| D34 | **An attempt succeeds only if no fault trips in the watch and the heater switch reads `on` at its end; power is not a criterion** *(my call; after the builder check)* | Without the switch check, a heater `turn_on` that raises (swallowed by `continue_on_error`) would count as a success and leave the heater off for good: no fault reads `on`, so nothing restarts it. Power cannot help, because the tub's thermostat leaves the heater at 0 W for minutes at a time (§2.2). At Hytta the switch reports `on` after a real `turn_on` (journal, §2.2) |
+| D35 | **The fault triggers have `from: "off"`, the switch's cancel trigger `from: "on"`. A node coming back after a power cut or driver restart neither trips nor cancels; inside an episode the attempt restores the heater** *(my call; after the builder check)* | An `unavailable → off` is the puck's power-failure state, not a person switching off, and must not send a false "switched off" message. The episode exists because the heater was wanted, so restoring it is recovery's job (§3 non-goal amended: the power-failure state rules only outside an episode). A fault that comes back `on` is read by the tick (D6, R10) |
+| D36 | **A trip during `wait` or `dead` updates `tt`; an overheat also sets `c` = `oh` and, in `wait`, postpones `due` to at least now + `cooloff_overheat`** *(my call; after the builder check)* | The cautious timing wins (D7, D26), and the grace (D5) follows the latest trip, so the device's own `off` after a later trip does not cancel |
+| D37 | **The probe's end also checks the fault sensors: a fault reading `on` then is a failure** *(my call; after the builder check)* | A fault that came back as `unavailable → on` fires no trigger (D35), and must not be declared a success |
 
 ## 11. Left to the builder
 
 - How to disable the triggers of empty inputs (the cabin lock's `enabled:` templates or template guards).
-- The exact wording of the logbook lines and the persistent notification title.
+- The exact wording of the messages and the persistent notification title.
 - The JSON key order and how variables are laid out in the action sequence.
 - The fake's internals, provided it reproduces §2.2.
 
@@ -458,3 +479,16 @@ card, to be checked from the trace the first time they happen.
 - V2. Whether a reboot ends an overheat latch the way it ended the over-current repeats (no overheat on record).
 - V3. Whether the Wave 1PM Mini's limit is 8 A (from the model name, not a datasheet).
 - V4. The 2026.11 behaviour of the parts listed in §2.5 (S1 and S4 check it on Hytta).
+
+## 13. Builder check (2026-12-05, a fresh subagent on draft 1, `1f96ce0`)
+
+Three questions, all settled as my calls (none needed him), plus smaller gaps:
+
+| # | Question | Settled |
+|---|---|---|
+| 1 | A trip just after a recovery: same episode or new? With a 5-min probe a heater that re-trips every 10–30 min loops forever with no message | Same episode for `hold_window` (60 min) after the attempt started: D28, T10b. This follows his own rule ("notify after N failures") |
+| 2 | Does an attempt succeed if the heater never came back on (a raising `turn_on`)? | No: the switch must read `on` at the end of the watch (D34, T20). Power is not used, because the tub's thermostat cycles it |
+| 3 | Does `unavailable → off` after a power return cancel, and who wins after a power return mid-episode? | No cancel (`from:` filters); the episode wins and the attempt restores the heater (D35, T27; non-goal amended) |
+| — | Test numbering clashes with `test_30`–`test_32` | `tests/hot_tub/` (D31) |
+| — | `logbook.log` needs an integration the harness does not load | Dropped; the helper's history is the record (D25) |
+| — | Grace at later trips; trips during `wait`/`dead`; fault state at the probe's end | `tt` (D5, D36), R5b, D37, T28, T29 |
