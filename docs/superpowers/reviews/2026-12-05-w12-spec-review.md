@@ -43,3 +43,15 @@ design.
   names are already public on master (cabin auto-lock spec §2), so nothing new is exposed; the family background
   stays on the card.
 - §11 deploy says the doorbell is blocked at once if he is at the cabin — the deploy go must carry that.
+
+## Scoped re-review of ce23f84 (the fix wave)
+
+Diff 20df48b..ce23f84, one file, +24/−9. **Verdict: approve.**
+
+- Q4: D8 is now his (J, Q4, option 1); rule 2 and §9 say so; T10 asserts `turn_off` with the switch `on` and no call
+  with it `off`, and names both mutants (rule 2 dropped; unknown owner counted as present, which rule 1 would allow).
+- m1: L7 added with the remedy; S6 looks for a switch `off` while both persons are away.
+- m2: §5.2 explains the restart chain and why it ends (one more switch in the wanted state per run); T14 starts with
+  two switches `on`, and its A4 mutant now names the failure it would show.
+- m3: L8 added, with Hytta's zone geometry computed from the zone coordinates; `last_updated` ruled out.
+- Nothing else changed.
