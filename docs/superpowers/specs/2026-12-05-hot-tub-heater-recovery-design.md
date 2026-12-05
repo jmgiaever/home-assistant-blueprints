@@ -605,7 +605,9 @@ time they happen (D51).
 - V5. Whether the Z-Wave idle button resets a state posted over REST (the review read upstream zwave-js: probably
   not). S1 tests it before the instance exists (D46).
 - V6. Whether the puck repeats a held heat alarm every 30 s as it repeats over-current. D44 assumes the same firmware
-  behaviour; if it does not repeat, the latch check cannot see a held overheat (Q4 says what that means).
+  behaviour. If it does not repeat, the latch check cannot see a held overheat: with the clear (Q4.a1) the heater is
+  then switched on, the puck's own protection decides whether the relay closes, and only a re-report in the watch or
+  the probe, or the fresh-`on` check, stops the attempt. Recorded as a follow-up for the first real overheat.
 
 ## 13. Builder check (2026-12-05, a fresh subagent on draft 1, `1f96ce0`)
 
