@@ -73,7 +73,7 @@ present(e)  = e is 'on' (binary_sensor, input_boolean), or 'home', or in_zones h
 unknown(e)  = e is 'unknown', 'unavailable' or missing
 
 1. any owner present                     → ALLOW, at once
-2. any owner unknown and someone present → BLOCK  (D8, pending Q: see §9)
+2. any owner unknown and someone present → BLOCK  (D8: an unknown owner counts as away)
 3. anyone present                        → BLOCK, at once
 4. anyone unknown                        → leave the switches as they are
 5. nobody present, nothing unknown       → ALLOW once nobody has been present for the release delay
@@ -94,6 +94,11 @@ ALLOW = `switch.turn_on` on those that are `off`. Switches that are `unavailable
 `mode: restart`. The only wait is the release delay in rule 5: the run waits the remaining time, then evaluates
 again. Any trigger during that wait restarts the run, which evaluates afresh, so a return during the wait keeps the
 block and no stale release fires.
+
+With several switches the run's own writes restart it too: its `turn_off` on one chosen switch changes that
+switch's state, which is a trigger (D10), so `mode: restart` cancels the run before it drives the next switch. The
+new run evaluates again, finds the first switch already in the wanted state (no call, A4) and drives the next one.
+Each restart leaves one more switch in the wanted state, so the chain ends after at most one run per switch (T14).
 
 The release delay counts from the latest `last_changed` among the presence entities. A change between two absent
 states (`not_home` → `Work`) restarts it: a longer wait, never a shorter one.
@@ -143,7 +148,7 @@ His decisions are marked **(J)**, with the card's question; the rest are this sp
 | D5 | **(J, Q3)** Re-check on every change, at start-up and every 15 min | So a block undone by hand is put back while they are there |
 | D6 | **(own)** On = allowed, off = blocked; the blueprint turns the switch **off** to block | §2: core UniFi's `is_on_fn = not client.blocked`, confirmed by the 17:38/20:18 field record. The entity's name "Blocked" reads the other way, so the input's description says it |
 | D7 | **(own)** Block at once; allow only after nobody has been present for `release_delay` (default 10 min) | A2: a phone losing its fix for a moment must not open the doorbell. Blocking late would expose the cabin, releasing late only delays the camera. 10 min ≈ two UniFi detection periods; the doorbell needs 2–8 min more to reconnect |
-| D8 | **(own, asked as Q)** An owner entity that is unknown counts as not present while someone else is present (rule 2) | His Q3 rule protects against guessing; here the guess "owner away" is the privacy side, and a dead owner phone must not keep the cabin exposed. Only he can trade that against the literal "unknown changes nothing", so it is on the card (§9). The owner input is empty at Hytta, so nothing changes there until he answers |
+| D8 | **(J, Q4)** An owner entity that is unknown counts as away while someone else is present (rule 2): the switches stay blocked | His answer to Q4 ("Treat him as away; stays blocked"): a phone that is off must not reopen the doorbell. It narrows D4's "unknown changes nothing" for owner entities only. The owner input is empty at Hytta, so nothing changes there until the owner sensor exists |
 | D9 | **(own)** The blueprint drives both directions every time it evaluates: a hand block while the cabins are empty is also undone | One rule, idempotent, easy to test; A1 says the camera is up while empty. The override is disabling the automation |
 | D10 | **(own)** The switch itself is a trigger | A hand unblock in the UniFi app reaches HA at once (§2), so it is put back in seconds instead of up to 15 min; a switch returning from `unavailable` is driven at once |
 | D11 | **(own)** No service call when a switch already has the wanted state; unavailable switches are skipped; `continue_on_error: true` per switch | A4; one failing controller request must not stop the other switches; the next check retries |
@@ -151,11 +156,10 @@ His decisions are marked **(J)**, with the card's question; the rest are this sp
 | D13 | **(own)** `automation_reloaded` is a trigger | V3 of the motion-lights spec showed a reloaded automation receives it; saving the automation in the UI then applies at once |
 | D14 | **(own)** Tests in `tests/network_block/` with their own conftest and a fake block switch; a mutation script beside the others; the suite on the pin (2026.10.4) and once on 2026.11.1 before deploy | Same split as motion lights; Hytta runs 2026.11.1 |
 
-## 9. Open question (on the card, to Joachim)
+## 9. Open questions
 
-Q (D8): When the owner's presence sensor is unknown (phone off or out of reach) while one of you is at the cabin,
-what should happen? 1. Treat the owner as away: the doorbell stays blocked (my pick: a dead phone must not reopen it)
-2. Change nothing, as for other unknown states: if the doorbell was on, it stays on.
+None. Q4 (an unknown owner while others are present) was answered on the card on 2026-12-05: treat the owner as
+away, the switches stay blocked (D8).
 
 ## 10. Tests
 
@@ -174,11 +178,11 @@ records calls, can go `unavailable` and can raise `HomeAssistantError`; persons 
 | T7 | Only presence entity `unknown`, then `unavailable`, switch either way → no call | unknown counts as absent; unknown counts as present |
 | T8 | One person `unknown`, another `home` → blocked | unknown blocks the whole rule (rule 4 before rule 3) |
 | T9 | Owner present, others present → allowed at once; owner input empty → no effect | owner ignored; owner delayed by `release_delay` |
-| T10 | Owner `unknown`, someone present → as Q's answer (default: blocked) | rule 2 dropped |
+| T10 | Owner `unknown` (then `unavailable`), someone present, switch `on` → `turn_off`; switch `off` → no call | rule 2 dropped (unknown owner changes nothing); unknown owner counts as present |
 | T11 | Switch turned `on` by hand while present → `turn_off` within the same second | switch trigger dropped |
 | T12 | Same with the switch trigger removed by the test: back within 15 min | 15-min trigger dropped |
 | T13 | HA `start` with someone present and the switch `on` → blocked; `automation_reloaded` likewise | start trigger dropped; reload trigger dropped |
-| T14 | Two switches, one already `off`, one `on` → one call; an `unavailable` one → no call and no error; one raising → the other still driven | state filter dropped (A4); `continue_on_error` dropped |
+| T14 | Two switches both `on`, someone present → both end `off`, one `turn_off` each (the restart chain of §5.2 converges); one already `off`, one `on` → one call; an `unavailable` one → no call and no error; one raising → the other still driven | state filter dropped (A4: the chain would call the first switch again on every restart); `continue_on_error` dropped |
 | T15 | Switch goes `unavailable` → `on` while present → blocked at once | — (covered by T11's mutation) |
 | T16 | The 15-min check in the wanted state → no call | state filter dropped |
 | T17 | A single entity given as a string for each list input | normalisation dropped |
@@ -206,7 +210,8 @@ Acceptance steps, proposed for the card:
 - S5 Agent: after the last of them leaves the site, the switch goes `on` after the release delay and the tracker
   reads `home` within about 10 min more (recorder evidence from a real departure).
 - S6 Agent: over the first week, no allow while someone was present, and no block while nobody was (history of the
-  switch against the two persons).
+  switch against the two persons); in particular no switch `off` while both persons were away, which would show a
+  presence entity stuck `unknown`/`unavailable` holding a block over an empty site (L7).
 
 ## 12. Limitations and risks
 
@@ -220,3 +225,13 @@ Acceptance steps, proposed for the card:
   in the Ring app after the first long block.
 - L6 The owner presence lifts the block at once and is not debounced: an owner phone flapping in and out would flap
   the doorbell. Revisit when the owner sensor exists.
+- L7 A presence entity stuck `unknown`/`unavailable` (a companion app logged out, a phone removed from HA) keeps the
+  switches as they are while nobody else is present (rule 4, his D4). A block set during a stay then outlasts it,
+  against A1. The rule stays; the remedy is to fix the tracker or take the entity out of `presence_entities`. S6
+  looks for it.
+- L8 The release delay counts from `last_changed`, which only a state change moves. An exit that changes only
+  `in_zones` (a zone straddling the chosen zone's edge, the state unchanged) releases at once instead of after the
+  delay. Not possible at Hytta: the building zones (radius 4–12 m) have their centres within 31 m of the home zone's
+  centre and their outer edges within 39 m (computed from the zone coordinates, 2026-12-05), inside its 54 m
+  radius, so no zone straddles the home zone's edge and leaving it always changes the state. `last_updated` is not the fix: GPS coordinate updates
+  would keep pushing the release while someone drives away.
