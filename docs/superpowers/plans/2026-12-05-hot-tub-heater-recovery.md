@@ -25,28 +25,78 @@ his back-off, messages his phone after the attempt limit, keeps trying hourly, a
   `https://lav918-1.kgv14.dev` with the token in `~/.config/hass-lav918-token`.
 
 **Spec:** `docs/superpowers/specs/2026-12-05-hot-tub-heater-recovery-design.md`, approved by Joachim at `c1a55a3`
-(branch `spec/w8-hot-tub-recovery`). It holds decisions D1–D56, tests T1–T44 (and T10b), mutations M1–M64 and M66,
-and acceptance S1–S11. Before their task, executors read:
+(branch `spec/w8-hot-tub-recovery`), with **amendment 1** at `ff72704` (D57–D61: the plan calls P1, P2,
+P6, P7 and P8 as decisions, for the controller's re-approval). It holds decisions D1–D61, tests T1–T44 (and T10b),
+mutations M1–M64 and M66, and acceptance S1–S11. Before their task, executors read:
 - §5, behaviour (the R-table and the attempt);
 - §6, the interface;
 - the T-rows their task names in §8;
 - §10, the D-numbers their task names.
 
-**Provenance, stated narrowly:**
-- The code blocks below were **not run** before this plan was written. This slot's brief is a plan, not a build.
-  Each task's red and green steps are their first execution. A deviation from an "Expected" line is a finding:
-  report it, don't paper over it.
+**Provenance, stated narrowly** (this revision answers the plan review of `ff03816`; the map is the next section):
+- **Every code block below was run** in a scratch copy of the repo (`git archive` of this branch) with the repo's
+  venv (HA 2026.10.4, `pytest-homeassistant-custom-component` 0.13.375). The blueprint, `fakes.py`, `conftest.py`,
+  the ten test modules, the README section, `scripts/mutation_check_hot_tub.py` and the `test_32` additions are the
+  files that ran, copied into this plan by a script, not retyped.
+  - On the finished blueprint: `tests/hot_tub` **77 passed**; `tests/test_32_mutation_check.py` **16 passed**;
+    `ruff check` on `tests/hot_tub`, the script and `test_32` clean.
+  - The battery: **`all 70 mutations killed`, 70 `killed` lines** (baseline: the 55 named killers green first).
+  - Each task's red and green steps were **replayed**: the blueprint was cut into the task segments shown in each
+    Step 3, the file after task *N*−1 was built, and task *N*'s tests were run on it (the red line), then every test
+    module up to *N* on the file after task *N* (the green line). The "Expected" lines quote that replay.
+  - Not run: Task 12's review, Task 13's deploy commands and Task 14's acceptance (they act on Hytta), and the
+    whole-repo suite (`uv run pytest -q`) of the build branch; the builder runs those.
 - Checked in the repo's venv (HA 2026.10.4) while writing the plan:
   - `from_json(default=…)` exists (`helpers/template/extensions/serialization.py:104`).
   - A template that renders a JSON object becomes a dict wrapper whose `str()` is the original text
     (`helpers/template/__init__.py:244-284`, `RESULT_WRAPPERS`). So `value: "{{ new | to_json }}"` writes the JSON
-    text, and the read-back must compare inside one template (`{{ states(helper_id) == new | to_json }}`), never a
+    text, and the read-back must compare inside one template (`{{ states(helper_id) != new | to_json }}`), never a
     variable that holds the rendered JSON.
   - A `variables` action assigns up the scope chain (`helpers/script_variables.py:112-122`). A variable defined at
     the top can be set inside an `if:`/`choose` branch.
-  - `input_text`'s storage schema has no default for `initial` (`probatio.Optional(CONF_INITIAL, "")` is a message,
-    not a default). A helper created without `initial` therefore restores its state (`input_text/__init__.py:242-253`).
+  - `input_text`'s YAML and storage schemas give `initial` no default, so a helper created without `initial`
+    restores its state (`input_text/__init__.py:61, 100, 243-253`).
   - `system_log.write` takes `message`, `level` and `logger` (`system_log/__init__.py:55-62`).
+  - HA logs "Error executing script" at ERROR for every step that raises, `continue_on_error` or not
+    (`helpers/script.py:621-622`), so a test checks only "Unexpected error" (review I3).
+  - The frozen clock's jumps make asyncio log "Executing <Task …> took 30.000 seconds" at WARNING. The tests' `loud()`
+    therefore counts only `homeassistant.*` loggers, the house filter of `tests/motion_lights/test_02_countdown.py`.
+
+## Plan review fix wave: finding → change
+
+The review: `docs/superpowers/reviews/2026-12-05-w8-plan-review.md`, branch `review/w8-spec`, `8a477c6` (verdict
+*revise*: 0 Critical, 6 Important, 9 Minor). I verified each finding against the code by building and running
+everything (Provenance). I agree with all fifteen; where I found more, it is listed after the table.
+
+| Finding | Verified | Change |
+|---|---|---|
+| I1 M36 survives T25 | Yes: two back-to-back `async_set` calls run the first trigger's run inside the first write (the reviewer's E1) | T25 sets both sensors `on` before the automation exists and lets the tick read them in one evaluation; asserts `due` = t + 30 + 600. M36 killed in the battery |
+| I2 M60 survives T43 | Yes: a cancel followed by a new episode gives the same `p`, `c` | T43 asserts `(p, c, t0, k)` = `("wait", "oh", t, 1)`. M60 killed |
+| I3 T20 cannot pass | Yes: `script.py:621-622` logs before it checks `continue_on_error` | T20 checks only `"Unexpected error"`. Green in the replay |
+| I4 RF3 red at Task 8 (repeat at limit 1) | Yes | The controller's call P8 (option a): `repeat` when `k_new == [limit, 2] \| max`. RF3 keeps `events == ["limit"]`; new test `test_p8_a_limit_of_one_repeats_at_the_second_fault`; mutant P8 (`== limit`), killed by both. Spec D61 |
+| I5 no teardown, blueprint not installed | Yes | `recovery` is a yield fixture that turns the automation off; `puck` cancels the FakePuck's events; `hass_config_dir` installs the blueprint; `BLUEPRINT_PATH` defined (Task 1, `conftest.py` in full) |
+| I6 no implementation code | Yes | Every Step 3 carries the YAML it adds or replaces (cut from the verified blueprint); `fakes.py`, `conftest.py` and the mutation script are whole, with all 70 rows written out |
+| m1 P1, P2, P6, P7 only in the plan | Yes, and P1's §7 side effect was unstated | Spec amendment 1 at `ff72704aab4b3a642e3b6c412e8d1a6f8f0932cb`, its own commit: D57 (P1, with the side effect on §5.5 and §7), D58 (P2), D59 (P6), D60 (P7), D61 (P8) |
+| m2 P4 "the same either way" not exact | Yes: at the due tick a stale fault on a dead node is R10u under P4, R8 the other way | P4 reworded: P4's order is the safer reading |
+| m3 R10u's `dead` after `limit` and R12's `limit` untested | Yes | `test_t31_the_hold_ends_while_dead_after_the_limit` (Task 6) and `test_t14_a_stale_third_attempt_sends_the_limit` (Task 9); mutants M67 and M68 (plan-added ids, not in the spec's §8), killed |
+| m4 Global Constraints contradict P6 | Yes | The idle line says "plus `r` after R10 or a cancel (P6, D59)" |
+| m5 R10's fault check assigned twice | Yes | Task 4's R10 has no fault check; Task 5 adds it (T29, M44) |
+| m6 Task 8 mislabels two reds | Yes, and more: Task 8's reds are now the replayed list | Every task's red line is the replay's |
+| m7 `problems_in_list` prose | Yes | The prose now says what the code checks (an anchor not found; a mutant equal to the blueprint). A replacement text that occurs elsewhere is not a no-op, so that check is not added |
+| m8 deploy Step 5's stop | Yes | The stop reports what is installed, gives Steps 6–8 as exact commands, and says re-disabling the button is another Z-Wave JS reload, his call |
+| m9 README overstates "switching off ends it" | Yes | The bullet names both exceptions (the first ~45 s without *Wanted*; a dead node) and points to "Stopping an episode" |
+
+Found while building, beyond the review:
+- **The README test could never pass**: the plan's text broke "no initial value" across two lines. The section is
+  re-wrapped; `test_readme_has_the_import_badge_and_the_helper_rule` is green.
+- **T11 and T12's bounds were too strict**: a node that returns on a tick gets R11 at once (`alive`) and the attempt
+  at the next tick, `back` + 60 s, inside the spec's "within 60 s". They now assert `<=`.
+- **T22's warning check counted asyncio's frozen-clock warnings**: `loud()` (Provenance).
+- **Rule 2 must not count a fault that already reads `on`**: T15's manual `off` comes while the latched over-current
+  still reads `on`, so only a fault that *turns* `on` within the grace is a trip (spec R5: "no fault turns `on`").
+  The attempt's own `off` check re-reads the sensors, because they were cleared at step 2.
+- **Task 4's red needed a defined `fail_delay`**: Task 4 writes `fail_delay: "{{ quick_s }}"` and
+  `limit_now: false`, and Task 5 replaces both (shown in Task 5's Step 3).
 
 ## Global Constraints
 
@@ -98,8 +148,9 @@ and acceptance S1–S11. Before their task, executors read:
   - No `homeassistant` start trigger (D13).
 - **The helper object** (§5.2): the keys are `p n due c t0 tt st te r told k k0`, all timestamps integer Unix seconds
   (D3).
-  - `idle` is written as `{"p":"idle","k":…,"k0":…}`.
-  - Every other phase writes all twelve keys.
+  - `idle` is written as `{"p":"idle","k":…,"k0":…}`, plus `r` after R10 or a cancel (P6, D59). P1's rewrite and an
+    unusable helper's idle have no `r`.
+  - Every other phase writes all twelve keys, in this order.
 - **Order within a run** (D43, §6.2):
   1. the helper write and its read-back;
   2. then the persistent notification's create or dismiss;
@@ -116,11 +167,15 @@ and acceptance S1–S11. Before their task, executors read:
     pauses it.`
   - `stop`: `{heater}: switched off, so recovery has stopped.`
   - `recovered`: `{heater} has run for {hold_window} min without a fault after {n} restarts.`
-  - `repeat`: `{heater}: {k} faults in the last 24 h. Something keeps tripping it.`
+  - `repeat`: `{heater}: {k} faults in the last 24 h. Something keeps tripping it.` Sent when `k` reaches
+    max(`attempt_limit`, 2) (P8, D61).
   - Here `{heater}` is the switch's friendly name, `{cause}` is `over-current` or `overheat`, `{helper}` is the
     helper's entity id, and `{n}` and `{k}` are the counts.
 - **Harness:**
-  - The tests live in `tests/hot_tub/` (D31).
+  - The tests live in `tests/hot_tub/` (D31). `conftest.py` overrides the root `hass_config_dir` (to install this
+    blueprint) and `clock`.
+  - No test leaves a timer behind: `recovery` turns the automation off at teardown and `puck` cancels its events
+    (pytest-homeassistant-custom-component fails a test with a lingering timer, review I5).
   - The root conftest's autouse `fixed_wall_clock` sets 2026-09-23 14:00. The `recovery` fixture moves the clock to
     second 30 of that minute (or the `second` it is given), so a test's trip at `t` gives these times:
     - the first tick is at `t + 30`;
@@ -135,43 +190,41 @@ and acceptance S1–S11. Before their task, executors read:
   with a Bash timeout of 600000 ms or in the background. A single module runs as
   `uv run pytest tests/hot_tub/<file> -q`.
 - **Read-only on HA, the Pi and Z-Wave** until Joachim gives his deploy go to the session that deploys (Task 13).
-- **Plan calls** (not in the spec; the reviewers and Joachim see them in the report):
-  1. **P1, a hand stop holds.** §5.6 and D55 promise that setting the helper to `{"p":"idle"}` ends an episode. As
-     specified it does not, in exactly the cases the `limit` and `dead` messages are sent for:
+- **Plan calls** (not in the approved spec text; P1, P2, P6, P7 and P8 are now spec D57–D61, amendment 1):
+  1. **P1, a hand stop holds (D57).** §5.6 and D55 promise that setting the helper to `{"p":"idle"}` ends an episode.
+     As draft 4 specified it, it did not, in exactly the cases the `limit` and `dead` messages are sent for:
      - after a failed attempt, the over-current sensor still reads `on` and the switch still reads `on` (stale,
        §2.2);
      - so the next tick starts a new episode on the tick path (D6);
      - with a dead node, that new episode goes `dead` again and sends the `dead` message again.
 
-     The rule this plan adds: a **bare** idle (`p` = `idle` with no `k` key, as only a hand edit writes it) blocks
-     the tick-path start while any fault sensor reads `on`. Once no fault reads `on`, the tick rewrites it as a normal
-     idle (`k` 0, `k0` now). A new `off` → `on` trip (the trigger path) still starts an episode. What he sees is
-     unchanged: the same message text, the same README instruction, and T19's "`{"p":"idle"}` is usable, `k` = 0".
-     Pinned by RF1 and mutation P1.
-  2. **P2, an attempt yields to a hand edit.** If the helper no longer holds this attempt's `try` object, the run
-     stops without a command or a write:
-     - checked at step 4, before the heater `off`;
-     - checked again before the outcome write.
-
-     Without this, a stop written during the attempt's ~110 s is overwritten by the outcome. Pinned by RF2 and
-     mutation P2.
-  6. **P6, an idle that ends an episode keeps its outcome.** R10 writes `{"p":"idle","r":"held","k":…,"k0":…}` and
-     a cancel writes `"r":"cancel"`. The reason is that T1 ("`r` history `held`") and T32 ("helper `idle`, `r` =
-     `cancel`") read `r` from an idle helper, while §5.2 writes idle as `p`, `k` and `k0` only.
-     - D51 wants the recorder to show how each attempt ended, and this keeps that true at an episode's end.
-     - An idle from an unusable helper, or P1's rewrite, has no `r`.
-  7. **P7, T44 ends its attempt with `notup`.** D49 sets `tt` at a `fault` or `trip` failure, so after the spec's
-     step-3 failure the grace from `tt` already covers the reboot's late `off`, and M59 (no `te` grace) would
-     survive. Only `notup` leaves `tt` at the old trip, so T44 uses a heater whose `off` and `on` both fail. The
-     switch then keeps a stale `on`, and the reboot's `off` comes 6 s after the watch ends. This keeps the spec's
-     intent (a late own `off` in `wait` does not cancel) and makes the killer real.
+     The rule: a **bare** idle (`p` = `idle` with no `k` key, as only a hand edit writes it) blocks the tick-path
+     start while any fault sensor reads `on`. Once no fault reads `on`, the tick rewrites it as a normal idle (`k` 0,
+     `k0` now). A new `off` → `on` trip (the trigger path) still starts an episode. **Side effect** (spec D57, §7):
+     after his hand stop, the tick-path start (§5.5's idle row, §7's W-9 path while a fault is latched) waits until
+     the fault reads `off`. Pinned by RF1 and mutation P1.
+  2. **P2, an attempt yields to a hand edit (D58).** If the helper no longer holds this attempt's `try` object, the
+     run stops without a command or a write: checked at step 4, before the heater `off`, and again before the
+     outcome write. Pinned by RF2 and mutation P2.
   3. **P3, notification ids follow the heater switch** (the cabin lock builds its ids from the lock entity). There is
      one instance per heater (D27).
-  4. **P4, decision order in `probe`.** At a tick past `due`, the order is: R10u (unreachable), then R10 (success,
-     which checks the faults), then R10f, and only then R8 (a fault read at any tick, D52). The behaviour is the same
-     either way, but this order makes M44 (R10 without its fault check) killable by T29.
+  4. **P4, decision order in `probe`.** At a tick past `due`, the order is R10u (unreachable), then R10 (success,
+     which checks the faults), then R10f, and only then R8 (a fault read at any tick, D52). This order makes M44 (R10
+     without its fault check) killable by T29. It is not the same as R8 first in one case (review m2): at the due
+     tick, a dead node whose fault sensor still holds a stale `on` gets R10u (no decision) instead of an immediate
+     failure. That is the safer reading of a sensor the node cannot update.
   5. **P5, the fake's clear buttons work while the node is dead.** The Z-Wave idle is local (§2.1). Without this,
      T30's attempt would fail at step 3 (`r` = `fault`) and never reach the `r` = `dead` the spec expects.
+  6. **P6, an idle that ends an episode keeps its outcome (D59).** R10 writes `{"p":"idle","r":"held","k":…,
+     "k0":…}` and a cancel writes `"r":"cancel"`, because T1 and T32 read `r` from an idle helper. An idle from an
+     unusable helper, or P1's rewrite, has no `r`.
+  7. **P7, T44 ends its attempt with `notup` (D60).** D49 sets `tt` at a `fault` or `trip` failure, so after the
+     spec's step-3 failure the grace from `tt` already covers the reboot's late `off`, and M59 would survive. Only
+     `notup` leaves `tt` at the old trip, so T44's heater fails both `off` and `on`; the reboot's `off` comes 6 s after
+     the watch ends.
+  8. **P8, `repeat` needs at least 2 faults (D61; the controller's call on review I4, option a).** The rule is
+     `k_new == [limit, 2] | max`, so `attempt_limit` 1 never sends "1 faults in the last 24 h" at the first trip.
+     Pinned by RF3, `test_p8_a_limit_of_one_repeats_at_the_second_fault` and mutation P8.
 
 ## Review Focus
 
@@ -184,13 +237,16 @@ the task that owns the code:
 2. **He sets the helper to `{"p":"idle"}` in the middle of an attempt.** He expects no heater `off`/`on` after his
    edit, and that his idle stays. Pinned by `test_rf2_a_hand_stop_during_an_attempt_wins` (Task 7; P2).
 3. **`attempt_limit` set to 1.** He expects the `limit` message at the first failure and hourly tries from then on,
-   not a quick retry. Pinned by `test_rf3_a_limit_of_one_messages_at_the_first_failure` (Task 5).
+   not a quick retry, and no "1 faults … keeps tripping" message (P8). Pinned by
+   `test_rf3_a_limit_of_one_messages_at_the_first_failure` (Task 5) and `test_p8_a_limit_of_one_repeats_at_the_second_fault`
+   (Task 8).
 4. **A hand-written `wait` without `n`, `c` or `t0`** (for example `{"p":"wait","due":0}`). He expects the attempt
    to run at the next tick, with *n* = 1 and cause `oc`, and no warning. Pinned by
    `test_rf4_a_hand_written_wait_runs_the_attempt` (Task 4).
 5. **The heater switch is renamed or removed** (the input points at an entity that does not exist). He expects the
    automation to stay quiet: no device calls, no template errors and no log line every minute. Pinned by
    `test_rf5_a_missing_heater_switch_is_quiet` (Task 2).
+
 
 ---
 
@@ -200,21 +256,22 @@ the task that owns the code:
 |---|---|---|
 | `automation/hot_tub_heater_recovery.yaml` | new: inputs, triggers, variables (1); guard, parse, write (2); start (3); attempt (4); schedule and limit (5); dead (6); cancels and P1/P2 (7); messages (8); description (10) | 1–8, 10 |
 | `tests/hot_tub/__init__.py` | new, empty | 1 |
-| `tests/hot_tub/fakes.py` | new: `FakePuck` | 1 |
-| `tests/hot_tub/conftest.py` | new: constants, `Clock`, fixtures `puck`, `seen`, `clock`, `recovery`, helpers | 1 |
+| `tests/hot_tub/fakes.py` | new: `FakePuck` (whole file in Task 1) | 1 |
+| `tests/hot_tub/conftest.py` | new: constants, `Clock`, fixtures `hass_config_dir`, `puck`, `seen`, `clock`, `recovery`, helpers (whole file in Task 1) | 1 |
 | `tests/hot_tub/test_00_harness.py` | fake self-checks, T26, T22 (load) | 1 |
 | `tests/hot_tub/test_01_helper.py` | T19, T35, T36, RF5 | 2 |
 | `tests/hot_tub/test_02_start.py` | T2, T16 (start), T18, T25, T28 (wait), T34 | 3 |
 | `tests/hot_tub/test_03_attempt.py` | T1, T8, T9, T20, T21, T22 (attempt), T37, RF4 | 4 |
 | `tests/hot_tub/test_04_schedule.py` | T3, T4, T5, T10, T10b, T23, T29, RF3 | 5 |
-| `tests/hot_tub/test_05_dead.py` | T11, T12, T27, T30, T31 | 6 |
+| `tests/hot_tub/test_05_dead.py` | T11, T12, T27, T30, T31 (two) | 6 |
 | `tests/hot_tub/test_06_cancel.py` | T15, T16 (own `off`), T17, T28 (probe), T32, T33, T43, T44, RF1, RF2 | 7 |
-| `tests/hot_tub/test_07_messages.py` | T6, T7, T38, T39, T40, T41, T42 | 8 |
-| `tests/hot_tub/test_08_restart.py` | T13, T14, T24 | 9 |
+| `tests/hot_tub/test_07_messages.py` | T6, T7, T38, T39, T40, T41, T42, P8 | 8 |
+| `tests/hot_tub/test_08_restart.py` | T13, T14 (two), T24 | 9 |
 | `tests/hot_tub/test_09_docs.py` | README and description | 10 |
 | `README.md` | new section "Hot tub heater recovery" | 10 |
-| `scripts/mutation_check_hot_tub.py` | new: M1–M64, M66, P1, P2 with named killers | 11 |
+| `scripts/mutation_check_hot_tub.py` | new: M1–M64, M66, M67, M68, P1, P2, P8 with named killers | 11 |
 | `tests/test_32_mutation_check.py` | the hot-tub battery's static checks | 11 |
+
 
 ## Before Task 1 (controller)
 
@@ -229,96 +286,45 @@ Expected: `13 passed`.
 
 ## The blueprint's shape (every task builds into it)
 
-The action list has these blocks, in this order. Each block's `alias:` is fixed, because traces and mutation anchors
-use them:
+The action list has these blocks, in this order. Every block is at the top level of `actions:`, so the two copies of
+`Write` and `Tell` are the same text and a mutation reaches both. The aliases are fixed, because traces and the
+mutation anchors use them:
 
-| Block (`alias:`) | What it does |
-|---|---|
-| `Guard: helper` | D40: if the helper is missing, `unavailable` or its `max` is below 255, create the `…_helper` notification and `stop`. There is no log line |
-| `Read` | the `variables` below, computed once per run |
-| `Unusable helper` | D4/R13: one `system_log.write` (level `warning`, logger `blueprints.jmgiaever.hot_tub_heater_recovery`); `new` = the idle object |
-| `Decide` | the R-table for this trigger and phase: sets `new`, `event` and `go`. Holds the grace wait after an `off` (Task 7) |
-| `Write` | if `new is mapping`: `input_text.set_value` with `{{ new | to_json }}`, then the read-back. On a mismatch: `stop` with `error: true` |
-| `Tell` | if `event != ''`: the message variables, then the persistent notification create (for `limit`, `dead`) or dismiss (for `recovered`, `stop`), then `notify_actions` last |
-| `Attempt` | if `go`: steps 1–5 of §5.3 → `r`, then the outcome's `new` and `event`, then a second copy of `Write` and `Tell` (the same text, so a mutation replaces both) |
+| Block (`alias:`) | Task | What it does |
+|---|---|---|
+| `Guard: helper` | 2 | D40: if the helper is `unavailable` or its `max` is below 255 (a missing helper has none), create the `…_helper` notification and `stop`. No log line |
+| `Read` | 2 | every variable a decision reads, once per run (the table below) |
+| `Decide: the heater's off` | 7 | rule 2 (D49): the `off` trigger in `wait`/`probe`/`dead`, not `own_off` → wait up to `trip_grace` for a fault that **turns** `on`; `tid` becomes its id, or `cancel` |
+| `Decide` (variables) | 5 | `n_fail`, `c_fail`, `fail_delay`, `limit_now` for R8, R10f, R12 |
+| `Decide`'s `choose` | 2–9 | the R-table, one option per rule, in this order: R13, P1, R5, R1, R5b, R3, R4, R10u, R10, R10f, R8, R11, R12. Each option sets `new`, `event` and (R3) `go` |
+| `Write` | 2 | if `new is mapping`: `input_text.set_value` with `{{ new \| to_json }}`, then the read-back; a mismatch is `stop` with `error: true` |
+| `Tell` | 5 | if `event != ''`: the message variables, the persistent notification's create (`limit`, `dead`) or dismiss (`recovered`, `stop`), then `notify_actions` last |
+| `Attempt` | 4 | `stop` unless `go`; then `try_obj` and `s` = the `try` object just written |
+| `Step 1: reboot` … `Step 4: off and on, step 5: watch` | 4, 6, 7 | §5.3 steps 1–5, with P2's first check and step 4's `wanted` check (Task 7) between steps 3 and 4 |
+| `P2: a hand edit wins` (second), `Outcome` | 4, 5, 7 | P2's second check; the failure schedule for the attempt's *n*, then one option per outcome: R7, R5, R6d, R6 |
+| `Write`, `Tell` (second copies) | 4, 5 | the same text as the first copies |
 
-The variables, with their names fixed (later tasks and the mutation list use them):
+`Read`'s variables, with their names fixed (the mutation list uses them):
 
 | Variable | Value |
 |---|---|
-| `heater_id`, `oc_id`, `helper_id` | the required entity inputs |
-| `oh_id`, `reboot_id`, `node_id`, `wanted_id` | the optional entity inputs normalised: `"{{ x if x is string else '' }}"` on the raw `!input` |
-| `clear_ids` | `"{{ ([x] if x else []) if x is string else (x or []) | list }}"` |
-| `heater` | `"{{ state_attr(heater_id, 'friendly_name') or heater_id }}"` (the message variable of §6.2) |
-| `cool_oc_s`, `cool_oh_s`, `settle_s`, `gap_s`, `watch_s`, `hold_s`, `quick_s`, `backoff_s`, `slow_s`, `limit` | inputs in seconds (minutes × 60), as integers |
+| `heater_id`, `oc_id`, `helper_id` | the required entity inputs (top-level `variables:`) |
+| `oh_id`, `reboot_id`, `node_id`, `wanted_id` | the optional entity inputs normalised: `"{{ x if x is string else '' }}"` |
+| `clear_ids` | `"{{ ([x] if x else []) if x is string else (x or []) \| list }}"` |
+| `heater`, `note_id` | the switch's friendly name; `hot_tub_recovery_<heater id with _>` (P3) |
+| `cool_oc_s` … `slow_s`, `limit` | the timing inputs in seconds, as integers; `limit` = `attempt_limit` |
 | `trip_grace`, `latch_check`, `stale_margin`, `repeat_window` | 10, 35, 120, 86400 |
-| `note_id` | `"hot_tub_recovery_{{ heater_id | replace('.', '_') }}"`; the helper guard uses `note_id ~ '_helper'` |
-| `now_ts` | `"{{ now().timestamp() | int }}"` |
-| `parsed` | `"{{ states(helper_id) | from_json(default=none) }}"` |
-| `usable` | see below |
-| `s` | the normalised object (see below) |
-| `bare` | `"{{ usable and parsed.get('k') is none and s.p == 'idle' }}"` (P1) |
-| `fault_oc`, `fault_oh`, `fault_on`, `cause_now` | `is_state(oc_id, 'on')`; `oh_id != '' and is_state(oh_id, 'on')`; either; `'oh' if fault_oh else 'oc'` (D7) |
-| `reachable` | `"{{ states(heater_id) not in ['unavailable', 'unknown'] and (node_id == '' or not is_state(node_id, 'dead')) }}"` (D18) |
-| `wanted_set`, `wanted_tick`, `wanted_trig` | see below (D5, D48, D20) |
-| `new`, `event`, `go` | `none`, `''`, `false`: set by `Decide` |
-| `n_fail`, `c_fail`, `fail_delay`, `limit_now` | the R9 schedule (see below); defined before each use |
+| `tid` | `trigger.id`; rule 2 may set it to `oc`, `oh` or `cancel` |
+| `now_ts`, `parsed`, `usable`, `s`, `bare` | the clock and the helper (D2–D4, P1) |
+| `fault_oc`, `fault_oh`, `fault_on`, `cause_now` | the fault sensors; overheat wins (D7) |
+| `reachable` | the switch is not `unavailable`/`unknown` and the node is not `dead` (D18) |
+| `wanted_set`, `wanted_tick`, `wanted_trig`, `unwanted` | D5, D20, D48 |
+| `own_off` | the `off` within `trip_grace` of `tt` or `te` (D5, D50) |
+| `new`, `event`, `go` | `null`, `''`, `false`; set by `Decide` and `Outcome` |
 
-The templates the tests and mutations depend on. They are given in full here because they are the spec's rules, not
-something an implementer should re-derive:
-
-```yaml
-usable: >-
-  {{ parsed is mapping and parsed.get('p') in ['idle', 'wait', 'try', 'probe', 'dead']
-     and (parsed.get('p') in ['idle', 'dead'] or parsed.get('due') is number) }}
-s: >-
-  {% set d = parsed if usable else {'p': 'idle'} %}
-  {{ {'p': d.p, 'n': d.get('n', 0) | int(0), 'due': d.get('due', 0) | int(0), 'c': d.get('c', 'oc'),
-      't0': d.get('t0', 0) | int(0), 'tt': d.get('tt', 0) | int(0), 'st': d.get('st', 0) | int(0),
-      'te': d.get('te', 0) | int(0), 'r': d.get('r', ''), 'told': d.get('told', []) | list,
-      'k': d.get('k', 0) | int(0), 'k0': d.get('k0', now_ts) | int(now_ts)} }}
-wanted_set: "{{ wanted_id != '' }}"
-wanted_tick: "{{ is_state(wanted_id, 'on') if wanted_set else is_state(heater_id, 'on') }}"
-wanted_trig: >-
-  {{ is_state(wanted_id, 'on') if wanted_set else
-     (is_state(heater_id, 'on') or (is_state(heater_id, 'off')
-      and now_ts - as_timestamp(states[heater_id].last_changed) <= trip_grace)) }}
-own_off: "{{ now_ts - s.tt <= trip_grace or now_ts - s.te <= trip_grace }}"
-fail_delay: >-
-  {% set base = slow_s if n_fail >= limit else (quick_s if n_fail == 1 else backoff_s) %}
-  {{ [base, cool_oh_s] | max if c_fail == 'oh' else base }}
-limit_now: "{{ n_fail >= limit and 'limit' not in s.told }}"
-```
-
-`fail_delay` and `limit_now` are defined twice with the same text:
-- in `Decide`, after `n_fail: "{{ s.n }}"` and `c_fail: "{{ cause_now if fault_on else s.c }}"`;
-- after the attempt, with `n_fail` equal to the attempt's *n*.
-
-`Decide`, in this order (each rule is the spec's R-row; the task that adds it is in brackets):
-
-1. `s.p in ['wait', 'probe', 'dead']`, `wanted_set` and `is_state(wanted_id, 'off')` → cancel (R5) [7].
-2. Trigger `off`, `s.p in ['wait', 'probe', 'dead']`, not `own_off` → wait up to `trip_grace` for a fault. A fault
-   is a trip (rule 3 for this phase, with `cause_now` read again); none is a cancel (R5, D49) [7].
-3. Trigger `oc`/`oh`:
-   - `idle` → R1 if `wanted_trig`, else nothing (R2) [3];
-   - `wait`/`dead` → R5b [3];
-   - `probe` → R8 [5].
-4. Trigger `tick`:
-   - `idle`:
-     - `bare` and `fault_on` → nothing (P1) [7];
-     - `bare` and not `fault_on` → normal idle [7];
-     - `fault_on` and `wanted_tick` → R1 [3].
-   - `wait`, `now_ts >= s.due` → R3 (`go`) if `reachable`, else R4 [4, 6].
-   - `probe`:
-     - `now_ts >= s.due` → R10u, R10, R10f, in that order (P4) [4, 6];
-     - else `fault_on` → R8 [5].
-   - `dead` → R11 if `reachable` [6].
-   - `try`, `now_ts >= s.due` → R12 [9].
-5. Trigger `alive`, `dead`, `reachable` → R11 [6].
-
-The `try` object written at R3 is `s` with `p` = `try`, `n` + 1, `st` = `now_ts`, `due` = `now_ts + settle_s +
-latch_check + gap_s + watch_s + stale_margin`, `r` = `''`. The attempt keeps it in the variable `try_obj` for P2's
-check (`states(helper_id) == try_obj | to_json`).
+The `try` object written at R3 is `s` with `p` = `try`, `n` + 1, `st` = `now_ts`, `r` = `''` and `due` = `now_ts +
+settle_s + latch_check + gap_s + watch_s + stale_margin`. The attempt keeps it as `try_obj` for P2's check
+(`states(helper_id) != try_obj | to_json`).
 
 ---
 
@@ -329,142 +335,19 @@ check (`states(helper_id) == try_obj | to_json`).
   `tests/hot_tub/test_00_harness.py`, `automation/hot_tub_heater_recovery.yaml`
 
 **Interfaces:**
-- Produces, in `tests/hot_tub/fakes.py`:
-  - the constants `HEATER = "switch.hot_tub_heater"`, `REBOOT = "switch.hot_tub_heater_device_reboot"`,
-    `OC = "binary_sensor.hot_tub_heater_over_current_detected"`,
-    `OH = "binary_sensor.hot_tub_heater_overheat_detected"`,
-    `CLEAR_OC = "button.hot_tub_heater_idle_over_current_status"`,
-    `CLEAR_OH = "button.hot_tub_heater_idle_heat_alarm_status"` and
-    `NODE = "sensor.hot_tub_heater_node_status"`;
-  - `class FakePuck`, described below.
-- Produces, in `tests/hot_tub/conftest.py`:
-  - the constants `REPO`, `BLUEPRINT`, `HELPER = "input_text.hot_tub_heater_recovery"`,
-    `WANTED = "input_boolean.hot_tub_wanted"`, `AUTOMATION = "automation.hot_tub_heater_recovery"`,
-    `NOTE = "hot_tub_recovery_switch_hot_tub_heater"`, `HELPER_NOTE = NOTE + "_helper"`,
-    `IDLE = '{"p":"idle","k":0,"k0":0}'`, `FULL: dict`, `MINIMAL: dict` and `NOTIFY: list`;
-  - the functions `settle()`, `helper(hass) -> dict`, `set_helper(hass, value: dict | str)`,
-    `trip(puck, sensor=OC)`, `rel(puck, t0) -> list[tuple[int, str, str]]`,
-    `starts(puck) -> list[float]`, `switch_ons(puck) -> list[float]`, `events(seen) -> list[str]`,
-    `episode(**kw) -> dict`, `reload_automation(hass)` and `blueprint() -> tuple[dict, dict]`;
-  - the fixtures `puck`, `seen`, `clock` and `recovery`.
-
-**`FakePuck(hass)`** (spec §8, D31, P5). It mirrors the 1 Dec device. Implement every method below. The body is
-yours; scheduled events use `homeassistant.helpers.event.async_track_point_in_utc_time`, so `async_fire_time_changed`
-fires them.
-
-| Member | Behaviour |
-|---|---|
-| `__init__` | Registers `switch.turn_on`, `switch.turn_off` and `button.press`. Sets `HEATER` `on` (`friendly_name` "Hot tub heater"), `REBOOT` `on` (as at Hytta since 1 Dec), `OC` and `OH` `off`, `NODE` `alive`, and both buttons `unknown` |
-| `calls: list[tuple[float, str, str]]` | Every call as (utc timestamp, `turn_on`/`turn_off`/`press`, entity id), one row per entity in the target, recorded **before** any failure |
-| `trip(sensor=OC)` | The sensor goes `on` and is latched. The switch is unchanged (§2.2). While latched and the node is alive, the sensor is set `on` again every 30 s |
-| `press` (service) | Always works, even while dead (local, P5). `CLEAR_OC` sets `OC` `off`, `CLEAR_OH` sets `OH` `off`; the button's state becomes the time. If the sensor is latched, its next repeat is rescheduled 30 s after the press |
-| `turn_on` on `REBOOT` | The reboot: every latched sensor not in `latch_survives_reboot` is unlatched and its repeats stop (its state is unchanged). If `reboot_off_delay` is set, `HEATER` goes `off` that long after |
-| `turn_on`/`turn_off` on `HEATER` | Sets the state. A `turn_on` with pending `trip_on_switch_on` trips decrements the count and schedules `trip(sensor)` after the given delay |
-| `latch_survives_reboot: set[str]` | Empty by default (T37 adds `OH`) |
-| `reboot_off_delay: float \| None` | `None` by default (T44) |
-| `trip_on_switch_on(count=1, sensor=OC, after=27.0)` | The next `count` heater switch-ons trip `after` seconds later |
-| `dead(mode="raise", unavailable=False)` | `NODE` goes `dead`. In mode `raise`, every switch call raises `HomeAssistantError` (never a plain `Exception`, D31) and changes nothing. In mode `silent`, calls return and change nothing. Repeats pause. With `unavailable`, `HEATER`, `REBOOT`, `OC` and `OH` go `unavailable` |
-| `die_at_next_call(mode="raise")` | The next switch call already fails in `mode`, and after it `NODE` goes `dead` (T30) |
-| `alive(returning: dict[str, str] \| None = None)` | `NODE` goes `alive`, calls work again, and every latch ends (a power cycle, §2.1). Entities that are `unavailable` come back with the state in `returning`, else the state they had before |
-| `fail(service, entity_id)` | That call raises `HomeAssistantError` and changes nothing, until the test ends (T20) |
-| `set(entity_id, state)` | An outside change (his `off`, a power return), keeping the entity's attributes. No call is recorded |
-| `next_event() -> float \| None` | The earliest pending scheduled event's timestamp |
-
-**The `Clock`** (in `conftest.py`). The algorithm, because the tests' timing depends on it:
-
-```python
-class Clock:
-    """Moves the frozen clock in steps that land on every whole minute (the tick) and on every FakePuck event, and in
-    1-s steps while the automation has a run in progress. Never calls hass.async_block_till_done() (a run parked in
-    a wait would hang it)."""
-
-    def __init__(self, hass: HomeAssistant, freezer, puck: FakePuck) -> None:
-        self.hass, self.freezer, self.puck = hass, freezer, puck
-
-    def now(self) -> float:
-        return dt_util.utcnow().timestamp()
-
-    def busy(self) -> bool:
-        state = self.hass.states.get(AUTOMATION)
-        return state is not None and (state.attributes.get("current") or 0) > 0
-
-    async def step(self, end: float) -> None:
-        t = self.now()
-        nxt = min(end, math.floor(t / 60) * 60 + 60)
-        event = self.puck.next_event()
-        if event is not None and event > t:
-            nxt = min(nxt, event)
-        if self.busy():
-            nxt = min(nxt, t + 1)
-        when = dt_util.utc_from_timestamp(nxt)
-        self.freezer.move_to(when)
-        async_fire_time_changed(self.hass, when)
-        await settle()
-
-    async def advance(self, seconds: float) -> None:
-        end = self.now() + seconds
-        while self.now() < end:
-            await self.step(end)
-
-    async def until(self, cond, limit: float, what: str = "the condition") -> float:
-        """Advance until cond() holds; return the time it first held."""
-        end = self.now() + limit
-        while not cond():
-            assert self.now() < end, f"{what} not reached within {limit} s"
-            await self.step(end)
-        return self.now()
-```
-
-**The `recovery` fixture:**
-`await recovery(*, inputs=None, helper_value=IDLE, helper_max=255, helper=True, boot=False, second=30, initial=None,
-**overrides)`. It does this, in order:
-1. Moves the frozen clock to `second` of the current minute (microsecond 0).
-2. Applies `initial` (an entity → state dict) through `hass.states.async_set`.
-3. Sets up `input_boolean` with `hot_tub_wanted` (initial `on`).
-4. If `helper`, sets up `input_text` with `hot_tub_heater_recovery` (`name` "Hot tub heater recovery",
-   `max: helper_max`, no `initial`). If `helper_value` is not `None`, it writes it with `input_text.set_value`.
-5. If `boot`, `hass.set_state(CoreState.not_running)`.
-6. Sets up `automation` with `{"id": "hot_tub_heater_recovery", "alias": "Hot tub heater recovery", "use_blueprint":
-   {"path": BLUEPRINT_PATH, "input": (inputs or FULL) | overrides}}`, and keeps the config in
-   `hass.data["hot_tub_config"]` for `reload_automation`.
-7. If `boot`, `await hass.async_start()`.
-8. Calls `settle()`.
-9. Asserts the automation is `on`. The assertion is in the test body, so a blueprint that fails to load is FAILED,
-   not ERROR.
-10. Re-registers `seen`'s mocks. The automation setup can load the real `persistent_notification`.
-
-**The `seen` fixture** is a `types.SimpleNamespace` with:
-- `notify` = `async_mock_service(hass, "test", "notify")`;
-- `create` and `dismiss` for `persistent_notification`;
-- `log` for `system_log.write`.
-
-`events(seen)` returns `[c.data["event"] for c in seen.notify]`.
-
-**The other conftest values:**
-- `NOTIFY` passes every message variable to the mock:
-
-```python
-NOTIFY = [{"action": "test.notify", "data": {
-    "event": "{{ recovery_event }}", "title": "{{ recovery_title }}", "message": "{{ recovery_message }}",
-    "attempts": "{{ attempts }}", "cause": "{{ cause }}", "heater": "{{ heater }}"}}]
-FULL = {"heater_switch": HEATER, "over_current_sensor": OC, "overheat_sensor": OH,
-        "clear_buttons": [CLEAR_OC, CLEAR_OH], "reboot_switch": REBOOT, "node_status_sensor": NODE,
-        "state_helper": HELPER, "notify_actions": NOTIFY}
-MINIMAL = {"heater_switch": HEATER, "over_current_sensor": OC, "state_helper": HELPER}
-```
-
-- The helper functions:
-  - `settle()` yields 50 times with `asyncio.sleep(0)`.
-  - `rel(puck, t0)` gives `[(round(ts - t0), service, entity) for ts, service, entity in puck.calls]`.
-  - `starts(puck)` gives the timestamps of `("turn_off", REBOOT)`.
-  - `switch_ons(puck)` gives those of `("turn_on", HEATER)`.
-  - `episode(**kw)` returns a `wait` object at now, with all twelve keys: `n` 0, `c` `oc`, `told` `[]`, `k` 1,
-    `k0` now, updated with `kw`.
-  - `set_helper` writes a dict as `json.dumps(value, separators=(",", ":"))`.
-  - `reload_automation` writes `configuration.yaml` with the stored config and a new `description`, calls
-    `automation.reload` with `blocking=True`, then `settle()`.
-  - `blueprint()` loads the YAML with `!input` as a scalar and returns `(document, inputs)`. `inputs` is flattened
-    over input sections: a value that has an `input:` key is a section.
+- Produces, in `tests/hot_tub/fakes.py`: the entity constants and `class FakePuck` (whole file below).
+  - `FakePuck(hass)`: `calls`, `trip(sensor=OC)`, `trip_on_switch_on(count=1, sensor=OC, after=27.0)`,
+    `dead(mode="raise", unavailable=False)`, `die_at_next_call(mode="raise")`, `alive(returning=None)`,
+    `fail(service, entity_id)`, `set(entity_id, state)`, `next_event()`, `cancel()`, and the flags
+    `latch_survives_reboot` and `reboot_off_delay`.
+- Produces, in `tests/hot_tub/conftest.py` (whole file below):
+  - the constants `REPO`, `BLUEPRINT`, `BLUEPRINT_PATH`, `HELPER`, `WANTED`, `AUTOMATION`, `NOTE`, `HELPER_NOTE`,
+    `IDLE`, `NOTIFY`, `FULL`, `MINIMAL`;
+  - the functions `settle()`, `loud(caplog, level=WARNING)`, `helper(hass)`, `set_helper(hass, value)`,
+    `trip(puck, sensor=OC)`, `rel(puck, t0)`, `starts(puck)`, `switch_ons(puck)`, `events(seen)`, `episode(**kw)`,
+    `blueprint()`, `reload_automation(hass)`, and `class Clock`;
+  - the fixtures `hass_config_dir`, `puck`, `seen`, `clock` and `recovery(*, inputs=None, helper_value=IDLE,
+    helper_max=255, helper=True, boot=False, second=30, initial=None, **overrides)`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_00_harness.py`:
 
@@ -472,13 +355,12 @@ MINIMAL = {"heater_switch": HEATER, "over_current_sensor": OC, "state_helper": H
 """Harness self-checks (the FakePuck is the 1 Dec device, spec §2.2) and the blueprint's interface (T22, T26)."""
 
 import json
-import logging
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .conftest import AUTOMATION, BLUEPRINT, IDLE, MINIMAL, blueprint, helper, settle
+from .conftest import AUTOMATION, BLUEPRINT, IDLE, MINIMAL, blueprint, helper, loud, settle
 from .fakes import CLEAR_OC, HEATER, NODE, OC, REBOOT, FakePuck
 
 DEFAULTS = {"cooloff_over_current": (60, 0, 600), "cooloff_overheat": (10, 1, 120), "reboot_settle": (10, 0, 120),
@@ -555,20 +437,727 @@ async def test_t22_loads_without_optional_inputs(hass: HomeAssistant, puck: Fake
     assert hass.states.get(AUTOMATION).state == "on"
     assert helper(hass) == json.loads(IDLE)
     assert puck.calls == [] and seen.log == []
-    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert loud(caplog) == []
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_00_harness.py -q`. Expected: FAIL. With no `fakes.py`,
-  collection fails. Once the harness exists, T26 fails on the missing blueprint file.
-- [ ] **Step 3: Write `fakes.py` and `conftest.py`** to the interfaces above. Then the blueprint skeleton:
-  - the `blueprint:` metadata;
-  - every input of the Global Constraints table, with sections allowed;
-  - the six triggers;
-  - `mode` and `max_exceeded`;
-  - a top-level `variables:` block with the Read table's input variables and constants;
-  - `actions:` holding only the `Guard: helper` block (Task 2 fills it). For now it is a `variables` step that sets
-    `now_ts`.
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub/test_00_harness.py -q`. Expected: `4 passed`. Then
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_00_harness.py -q`. Expected: collection fails (no
+  `fakes.py`). With the harness written but no blueprint, the replay gives `1 failed, 3 errors`: the fixtures cannot copy a
+  missing blueprint.
+- [ ] **Step 3: Write `fakes.py`, `conftest.py` and the blueprint skeleton.**
+
+  `tests/hot_tub/fakes.py`:
+
+```python
+"""FakePuck: the Shelly Wave 1PM Mini that drives the hot tub heater, as it behaved on 1 Dec (spec §2.1, §2.2, D31).
+
+- A trip latches its fault sensor `on`. While the node is alive the device sends it again every 30 s; the heater
+  switch keeps reading `on` (§2.2).
+- The idle buttons are local to Z-Wave JS: they set the sensor `off` and work while the node is dead (P5).
+- The reboot (the reboot switch's `turn_on`) ends every latch the device does not keep (`latch_survives_reboot`).
+- A dead node fails switch calls (`raise`: HomeAssistantError, never a plain Exception, D31) or ignores them
+  (`silent`). A node that comes back has been power-cycled: every latch is gone.
+
+Every scheduled event goes through async_track_point_in_utc_time, so async_fire_time_changed fires it, and
+`next_event()` tells the Clock where to stop. `cancel()` removes the pending ones (the puck fixture's teardown).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime, timedelta
+
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.util import dt as dt_util
+
+HEATER = "switch.hot_tub_heater"
+REBOOT = "switch.hot_tub_heater_device_reboot"
+OC = "binary_sensor.hot_tub_heater_over_current_detected"
+OH = "binary_sensor.hot_tub_heater_overheat_detected"
+CLEAR_OC = "button.hot_tub_heater_idle_over_current_status"
+CLEAR_OH = "button.hot_tub_heater_idle_heat_alarm_status"
+NODE = "sensor.hot_tub_heater_node_status"
+
+CLEARS = {CLEAR_OC: OC, CLEAR_OH: OH}
+REPEAT = 30.0                       # the device re-sends a latched alarm every 30 s (§2.2)
+RADIO = (HEATER, REBOOT, OC, OH)    # the entities that go unavailable with the node
+
+
+class FakePuck:
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self.calls: list[tuple[float, str, str]] = []
+        self.latch_survives_reboot: set[str] = set()
+        self.reboot_off_delay: float | None = None
+        self.mode: str | None = None                 # None: alive; "raise" or "silent": dead
+        self._die_next: str | None = None
+        self._failing: set[tuple[str, str]] = set()
+        self._on_trips: list[tuple[str, float]] = []
+        self._saved: dict[str, str] = {}
+        self._timers: dict[CALLBACK_TYPE, float] = {}
+        self._repeats: dict[str, CALLBACK_TYPE] = {}
+        hass.services.async_register("switch", "turn_on", self._turn_on)
+        hass.services.async_register("switch", "turn_off", self._turn_off)
+        hass.services.async_register("button", "press", self._press)
+        hass.states.async_set(HEATER, "on", {"friendly_name": "Hot tub heater"})
+        hass.states.async_set(REBOOT, "on")          # as at Hytta since 1 Dec
+        hass.states.async_set(OC, "off")
+        hass.states.async_set(OH, "off")
+        hass.states.async_set(NODE, "alive")
+        hass.states.async_set(CLEAR_OC, "unknown")
+        hass.states.async_set(CLEAR_OH, "unknown")
+
+    # ---- what a test does to the device ----
+    def trip(self, sensor: str = OC) -> None:
+        """The device reports a fault: the sensor goes on and stays latched; the switch is unchanged (§2.2)."""
+        self.set(sensor, "on")
+        self._repeat_in(sensor, REPEAT)
+
+    def trip_on_switch_on(self, count: int = 1, sensor: str = OC, after: float = 27.0) -> None:
+        """The next `count` heater switch-ons trip `after` seconds later."""
+        self._on_trips.extend([(sensor, after)] * count)
+
+    def dead(self, mode: str = "raise", unavailable: bool = False) -> None:
+        self.mode = mode
+        self.hass.states.async_set(NODE, "dead")
+        if unavailable:
+            for entity_id in RADIO:
+                self._saved[entity_id] = self.hass.states.get(entity_id).state
+                self.set(entity_id, "unavailable")
+
+    def die_at_next_call(self, mode: str = "raise") -> None:
+        self._die_next = mode
+
+    def alive(self, returning: dict[str, str] | None = None) -> None:
+        """The node answers again after a power cycle: every latch has ended; unavailable entities come back."""
+        self.mode = None
+        self.hass.states.async_set(NODE, "alive")
+        for sensor in list(self._repeats):
+            self._unlatch(sensor)
+        for entity_id, before in self._saved.items():
+            if self.hass.states.get(entity_id).state == "unavailable":
+                self.set(entity_id, (returning or {}).get(entity_id, before))
+        self._saved.clear()
+
+    def fail(self, service: str, entity_id: str) -> None:
+        """That call raises HomeAssistantError and changes nothing, until the test ends (T20)."""
+        self._failing.add((service, entity_id))
+
+    def set(self, entity_id: str, state: str) -> None:
+        """An outside change (his off, a power return), keeping the attributes. No call is recorded."""
+        old = self.hass.states.get(entity_id)
+        self.hass.states.async_set(entity_id, state, old.attributes if old else None)
+
+    def next_event(self) -> float | None:
+        return min(self._timers.values(), default=None)
+
+    def cancel(self) -> None:
+        for unsub in list(self._timers):
+            unsub()
+        self._timers.clear()
+        self._repeats.clear()
+
+    # ---- the clock ----
+    def _at(self, delay: float, action: Callable[[], None]) -> CALLBACK_TYPE:
+        when = dt_util.utcnow() + timedelta(seconds=delay)
+        unsub: CALLBACK_TYPE | None = None
+
+        @callback
+        def fire(_now: datetime) -> None:
+            self._timers.pop(unsub, None)
+            action()
+
+        unsub = async_track_point_in_utc_time(self.hass, fire, when)
+        self._timers[unsub] = when.timestamp()
+        return unsub
+
+    def _drop(self, unsub: CALLBACK_TYPE) -> None:
+        if unsub in self._timers:
+            del self._timers[unsub]
+            unsub()
+
+    def _repeat_in(self, sensor: str, delay: float) -> None:
+        if sensor in self._repeats:
+            self._drop(self._repeats[sensor])
+
+        def repeat() -> None:
+            if self.mode is None:
+                self.set(sensor, "on")
+            self._repeat_in(sensor, REPEAT)
+
+        self._repeats[sensor] = self._at(delay, repeat)
+
+    def _unlatch(self, sensor: str) -> None:
+        unsub = self._repeats.pop(sensor, None)
+        if unsub is not None:
+            self._drop(unsub)
+
+    # ---- services ----
+    def _record(self, call: ServiceCall, service: str) -> list[str]:
+        ids = call.data.get("entity_id", [])
+        ids = [ids] if isinstance(ids, str) else list(ids)
+        now = dt_util.utcnow().timestamp()
+        self.calls.extend((now, service, entity_id) for entity_id in ids)
+        return ids
+
+    def _answers(self, service: str, entity_id: str) -> bool:
+        """Whether the node carries out this switch call; raises like a Z-Wave call to a dead node."""
+        if (service, entity_id) in self._failing:
+            raise HomeAssistantError(f"{entity_id}: {service} failed")
+        if self._die_next is not None:
+            mode, self._die_next = self._die_next, None
+            self.dead(mode)
+        if self.mode == "raise":
+            raise HomeAssistantError(f"{entity_id}: the node is dead")
+        return self.mode is None
+
+    async def _turn_on(self, call: ServiceCall) -> None:
+        for entity_id in self._record(call, "turn_on"):
+            if not self._answers("turn_on", entity_id):
+                continue
+            self.set(entity_id, "on")
+            if entity_id == REBOOT:
+                for sensor in list(self._repeats):
+                    if sensor not in self.latch_survives_reboot:
+                        self._unlatch(sensor)
+                if self.reboot_off_delay is not None:
+                    self._at(self.reboot_off_delay, lambda: self.set(HEATER, "off"))
+            elif entity_id == HEATER and self._on_trips:
+                sensor, after = self._on_trips.pop(0)
+                self._at(after, lambda sensor=sensor: self.trip(sensor))
+
+    async def _turn_off(self, call: ServiceCall) -> None:
+        for entity_id in self._record(call, "turn_off"):
+            if self._answers("turn_off", entity_id):
+                self.set(entity_id, "off")
+
+    async def _press(self, call: ServiceCall) -> None:
+        for button in self._record(call, "press"):
+            sensor = CLEARS.get(button)
+            self.hass.states.async_set(button, dt_util.utcnow().isoformat())
+            if sensor is None or self.hass.states.get(sensor).state == "unavailable":
+                continue
+            self.set(sensor, "off")
+            if sensor in self._repeats:
+                self._repeat_in(sensor, REPEAT)
+```
+
+  `tests/hot_tub/conftest.py`:
+
+```python
+"""Hot tub recovery suite (W-8): a real HA core with this blueprint installed, the FakePuck, and a clock that stops
+at every minute tick and every puck event.
+
+Overrides the root conftest's `hass_config_dir` (which installs the cabin blueprint) and `clock`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import pathlib
+import shutil
+import types
+
+import pytest
+import yaml
+from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed, async_mock_service
+
+from .fakes import CLEAR_OC, CLEAR_OH, HEATER, NODE, OC, OH, REBOOT, FakePuck
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+BLUEPRINT = REPO / "automation" / "hot_tub_heater_recovery.yaml"
+BLUEPRINT_PATH = "jmgiaever/hot_tub_heater_recovery.yaml"
+
+HELPER = "input_text.hot_tub_heater_recovery"
+WANTED = "input_boolean.hot_tub_wanted"
+AUTOMATION = "automation.hot_tub_heater_recovery"
+NOTE = "hot_tub_recovery_switch_hot_tub_heater"
+HELPER_NOTE = NOTE + "_helper"
+IDLE = '{"p":"idle","k":0,"k0":0}'
+
+NOTIFY = [{"action": "test.notify", "data": {
+    "event": "{{ recovery_event }}", "title": "{{ recovery_title }}", "message": "{{ recovery_message }}",
+    "attempts": "{{ attempts }}", "cause": "{{ cause }}", "heater": "{{ heater }}"}}]
+FULL = {"heater_switch": HEATER, "over_current_sensor": OC, "overheat_sensor": OH,
+        "clear_buttons": [CLEAR_OC, CLEAR_OH], "reboot_switch": REBOOT, "node_status_sensor": NODE,
+        "state_helper": HELPER, "notify_actions": NOTIFY}
+MINIMAL = {"heater_switch": HEATER, "over_current_sensor": OC, "state_helper": HELPER}
+
+
+async def settle() -> None:
+    """Let HA process what is pending (state changes, service calls, a run up to its next wait) without moving time."""
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+def loud(caplog, level: int = logging.WARNING) -> list[str]:
+    """Home Assistant's log lines at `level` or above. asyncio's "Executing <Task …> took 30.000 seconds" warnings
+    come from the frozen clock's jumps, not from the blueprint, so only homeassistant.* loggers count (the house
+    filter, tests/motion_lights/test_02_countdown.py)."""
+    return [r.getMessage() for r in caplog.records if r.levelno >= level and r.name.startswith("homeassistant")]
+
+
+def helper(hass: HomeAssistant) -> dict:
+    return json.loads(hass.states.get(HELPER).state)
+
+
+async def set_helper(hass: HomeAssistant, value: dict | str) -> None:
+    text = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
+    await hass.services.async_call("input_text", "set_value", {"entity_id": HELPER, "value": text}, blocking=True)
+    await settle()
+
+
+async def trip(puck: FakePuck, sensor: str = OC) -> None:
+    puck.trip(sensor)
+    await settle()
+
+
+def rel(puck: FakePuck, t0: float) -> list[tuple[int, str, str]]:
+    return [(round(ts - t0), service, entity) for ts, service, entity in puck.calls]
+
+
+def starts(puck: FakePuck) -> list[float]:
+    """The attempts' start times: the reboot switch's turn_off (step 1)."""
+    return [ts for ts, service, entity in puck.calls if (service, entity) == ("turn_off", REBOOT)]
+
+
+def switch_ons(puck: FakePuck) -> list[float]:
+    return [ts for ts, service, entity in puck.calls if (service, entity) == ("turn_on", HEATER)]
+
+
+def events(seen: types.SimpleNamespace) -> list[str]:
+    return [c.data["event"] for c in seen.notify]
+
+
+def episode(**kw) -> dict:
+    """A `wait` helper object at now, with all twelve keys."""
+    now = int(dt_util.utcnow().timestamp())
+    return {"p": "wait", "n": 0, "due": now, "c": "oc", "t0": now, "tt": now, "st": 0, "te": 0, "r": "",
+            "told": [], "k": 1, "k0": now} | kw
+
+
+class _InputLoader(yaml.SafeLoader):
+    pass
+
+
+_InputLoader.add_constructor("!input", lambda loader, node: loader.construct_scalar(node))
+
+
+def blueprint() -> tuple[dict, dict]:
+    """The blueprint document and its inputs, flattened over input sections."""
+    document = yaml.load(BLUEPRINT.read_text(), Loader=_InputLoader)
+    inputs: dict = {}
+    for name, spec in document["blueprint"]["input"].items():
+        if isinstance(spec, dict) and "input" in spec:
+            inputs.update(spec["input"])
+        else:
+            inputs[name] = spec
+    return document, inputs
+
+
+async def reload_automation(hass: HomeAssistant) -> None:
+    """automation.reload with the same instance and a new description (as an edit in the UI does)."""
+    config = dict(hass.data["hot_tub_config"], description="reloaded")
+    pathlib.Path(hass.config.path("configuration.yaml")).write_text(yaml.safe_dump({"automation": [config]}))
+    await hass.services.async_call("automation", "reload", blocking=True)
+    await settle()
+
+
+class Clock:
+    """Moves the frozen clock in steps that land on every whole minute (the tick) and on every FakePuck event, and in
+    1-s steps while the automation has a run in progress. Never calls hass.async_block_till_done() (a run parked in
+    a wait would hang it)."""
+
+    def __init__(self, hass: HomeAssistant, freezer, puck: FakePuck) -> None:
+        self.hass, self.freezer, self.puck = hass, freezer, puck
+
+    def now(self) -> float:
+        return dt_util.utcnow().timestamp()
+
+    def busy(self) -> bool:
+        state = self.hass.states.get(AUTOMATION)
+        return state is not None and (state.attributes.get("current") or 0) > 0
+
+    async def step(self, end: float) -> None:
+        t = self.now()
+        nxt = min(end, math.floor(t / 60) * 60 + 60)
+        event = self.puck.next_event()
+        if event is not None and event > t:
+            nxt = min(nxt, event)
+        if self.busy():
+            nxt = min(nxt, t + 1)
+        when = dt_util.utc_from_timestamp(nxt)
+        self.freezer.move_to(when)
+        async_fire_time_changed(self.hass, when)
+        await settle()
+
+    async def advance(self, seconds: float) -> None:
+        end = self.now() + seconds
+        while self.now() < end:
+            await self.step(end)
+
+    async def until(self, cond, limit: float, what: str = "the condition") -> float:
+        """Advance until cond() holds; return the time it first held."""
+        end = self.now() + limit
+        while not cond():
+            assert self.now() < end, f"{what} not reached within {limit} s"
+            await self.step(end)
+        return self.now()
+
+
+@pytest.fixture
+def hass_config_dir(hass_tmp_config_dir: str) -> str:
+    """Temp HA config dir with this blueprint installed where HA looks for it (review I5)."""
+    dest = pathlib.Path(hass_tmp_config_dir) / "blueprints" / "automation" / "jmgiaever"
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy(BLUEPRINT, dest / "hot_tub_heater_recovery.yaml")
+    return hass_tmp_config_dir
+
+
+@pytest.fixture
+def puck(hass: HomeAssistant):
+    """The device; its pending events are cancelled at teardown, so no timer outlives the test (review I5)."""
+    fake = FakePuck(hass)
+    yield fake
+    fake.cancel()
+
+
+def _mocks(hass: HomeAssistant, seen: types.SimpleNamespace) -> None:
+    seen.notify = async_mock_service(hass, "test", "notify")
+    seen.create = async_mock_service(hass, "persistent_notification", "create")
+    seen.dismiss = async_mock_service(hass, "persistent_notification", "dismiss")
+    seen.log = async_mock_service(hass, "system_log", "write")
+
+
+@pytest.fixture
+def seen(hass: HomeAssistant) -> types.SimpleNamespace:
+    """The calls the blueprint makes besides the device: notify_actions, persistent notifications, the log."""
+    calls = types.SimpleNamespace()
+    _mocks(hass, calls)
+    return calls
+
+
+@pytest.fixture
+def clock(hass: HomeAssistant, freezer, puck: FakePuck) -> Clock:
+    return Clock(hass, freezer, puck)
+
+
+@pytest.fixture
+async def recovery(hass: HomeAssistant, freezer, puck: FakePuck, seen: types.SimpleNamespace):
+    """Set up the helpers and the automation; turn the automation off at teardown, so its tick does not outlive the
+    test (review I5).
+
+    recovery(inputs=FULL, helper_value=IDLE, helper_max=255, helper=True, boot=False, second=30, initial=None,
+    **overrides): `overrides` replace single inputs; `initial` sets entity states first; `boot` sets up before HA
+    starts; `helper_value=None` leaves the helper as set up (restored, or empty)."""
+    created: list[bool] = []
+
+    async def _setup(*, inputs: dict | None = None, helper_value: str | None = IDLE, helper_max: int = 255,
+                     helper: bool = True, boot: bool = False, second: int = 30, initial: dict | None = None,
+                     **overrides) -> None:
+        freezer.move_to(dt_util.utcnow().replace(second=second, microsecond=0))
+        for entity_id, state in (initial or {}).items():
+            puck.set(entity_id, state)
+        assert await async_setup_component(hass, "input_boolean",
+                                           {"input_boolean": {"hot_tub_wanted": {"initial": True}}})
+        if helper:
+            assert await async_setup_component(hass, "input_text", {"input_text": {"hot_tub_heater_recovery": {
+                "name": "Hot tub heater recovery", "max": helper_max}}})
+            if helper_value is not None:
+                await hass.services.async_call("input_text", "set_value",
+                                               {"entity_id": HELPER, "value": helper_value}, blocking=True)
+        if boot:
+            hass.set_state(CoreState.not_running)
+        config = {"id": "hot_tub_heater_recovery", "alias": "Hot tub heater recovery",
+                  "use_blueprint": {"path": BLUEPRINT_PATH, "input": (inputs or FULL) | overrides}}
+        hass.data["hot_tub_config"] = config
+        assert await async_setup_component(hass, "automation", {"automation": [config]})
+        if boot:
+            await hass.async_start()
+        await settle()
+        state = hass.states.get(AUTOMATION)
+        assert state is not None and state.state == "on", state
+        created.append(True)
+        _mocks(hass, seen)       # the automation setup can load the real persistent_notification
+
+    yield _setup
+
+    if created:
+        await hass.services.async_call("automation", "turn_off", {"entity_id": AUTOMATION}, blocking=True)
+```
+
+  `automation/hot_tub_heater_recovery.yaml`: the metadata, every input, the triggers, the top-level variables, and a
+  placeholder `actions:` that Task 2 replaces. Task 10 adds the description's last paragraph.
+
+```yaml
+blueprint:
+  name: Hot tub heater recovery
+  description: >-
+    Brings a heater back after its Z-Wave relay trips on over-current or overheat (built for a Shelly Wave 1PM
+    Mini). After a cool-off it reboots the device, presses its idle buttons, waits 35 s to see whether the device
+    reports the fault again, switches the heater off and on, and watches it. It retries after 1 min, then every
+    10 min; after the attempt limit it sends one message and tries hourly until a restart holds for an hour. It
+    recovers only a heater that was on (or wanted) when it tripped, sends no command to a dead node, and keeps the
+    episode in a Text helper (max length 255, no initial value), so a restart or reload picks it up again. To end an
+    episode, set the helper to {"p":"idle"}.
+  domain: automation
+  author: Joachim M. G. Giæver
+  homeassistant:
+    min_version: "2026.10.0"
+  input:
+    device:
+      name: Device
+      icon: mdi:hot-tub
+      input:
+        heater_switch:
+          name: Heater switch
+          description: The relay that drives the heater.
+          selector:
+            entity:
+              domain: switch
+        over_current_sensor:
+          name: Over-current sensor
+          selector:
+            entity:
+              domain: binary_sensor
+        overheat_sensor:
+          name: Overheat sensor
+          default: []
+          selector:
+            entity:
+              domain: binary_sensor
+        clear_buttons:
+          name: Clear buttons
+          description: The device's "Idle … status" buttons, pressed at every attempt (the heat-alarm one included).
+          default: []
+          selector:
+            entity:
+              domain: button
+              multiple: true
+        reboot_switch:
+          name: Reboot switch
+          description: The Z-Wave "Device Reboot" switch. Empty = no reboot step.
+          default: []
+          selector:
+            entity:
+              domain: switch
+        node_status_sensor:
+          name: Node status sensor
+          description: The Z-Wave "Node status" sensor; dead = no commands.
+          default: []
+          selector:
+            entity:
+              domain: sensor
+        wanted_entity:
+          name: Wanted
+          description: An entity that says whether the heater should be on (a thermostat). Empty = the switch at the trip decides.
+          default: []
+          selector:
+            entity:
+              domain:
+                - input_boolean
+                - binary_sensor
+                - switch
+        state_helper:
+          name: Episode helper
+          description: A Text helper with max length 255 and no initial value, one per heater.
+          selector:
+            entity:
+              domain: input_text
+    timing:
+      name: Timing
+      icon: mdi:timer-outline
+      collapsed: true
+      input:
+        cooloff_over_current:
+          name: Over-current cool-off
+          default: 60
+          selector:
+            number:
+              min: 0
+              max: 600
+              unit_of_measurement: s
+              mode: box
+        cooloff_overheat:
+          name: Overheat cool-off
+          default: 10
+          selector:
+            number:
+              min: 1
+              max: 120
+              unit_of_measurement: min
+              mode: box
+        reboot_settle:
+          name: Reboot settle
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 120
+              unit_of_measurement: s
+              mode: box
+        toggle_gap:
+          name: Off/on gap
+          default: 3
+          selector:
+            number:
+              min: 1
+              max: 30
+              unit_of_measurement: s
+              mode: box
+        watch:
+          name: Watch
+          default: 60
+          selector:
+            number:
+              min: 10
+              max: 600
+              unit_of_measurement: s
+              mode: box
+        hold_window:
+          name: Hold window
+          default: 60
+          selector:
+            number:
+              min: 5
+              max: 240
+              unit_of_measurement: min
+              mode: box
+        quick_retry:
+          name: Quick retry
+          default: 1
+          selector:
+            number:
+              min: 1
+              max: 30
+              unit_of_measurement: min
+              mode: box
+        backoff:
+          name: Back-off
+          default: 10
+          selector:
+            number:
+              min: 1
+              max: 120
+              unit_of_measurement: min
+              mode: box
+        attempt_limit:
+          name: Attempt limit
+          default: 3
+          selector:
+            number:
+              min: 1
+              max: 10
+              mode: box
+        slow_retry:
+          name: Slow retry
+          default: 60
+          selector:
+            number:
+              min: 10
+              max: 360
+              unit_of_measurement: min
+              mode: box
+    messages:
+      name: Messages
+      icon: mdi:message-alert-outline
+      input:
+        notify_actions:
+          name: Messages
+          description: >-
+            Actions run for each message, with recovery_event, recovery_title, recovery_message, attempts, cause
+            and heater.
+          default: []
+          selector:
+            action: {}
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input over_current_sensor
+    from: "off"
+    to: "on"
+    id: oc
+  - trigger: state
+    entity_id: !input overheat_sensor
+    from: "off"
+    to: "on"
+    id: oh
+  - trigger: state
+    entity_id: !input heater_switch
+    from: "on"
+    to: "off"
+    id: "off"
+  - trigger: state
+    entity_id: !input wanted_entity
+    from: "on"
+    to: "off"
+    id: unwanted
+  - trigger: state
+    entity_id: !input node_status_sensor
+    to: alive
+    id: alive
+  - trigger: time_pattern
+    minutes: "/1"
+    id: tick
+
+variables:
+  heater_id: !input heater_switch
+  oc_id: !input over_current_sensor
+  helper_id: !input state_helper
+  oh_in: !input overheat_sensor
+  reboot_in: !input reboot_switch
+  node_in: !input node_status_sensor
+  wanted_in: !input wanted_entity
+  clear_in: !input clear_buttons
+  cooloff_over_current: !input cooloff_over_current
+  cooloff_overheat: !input cooloff_overheat
+  reboot_settle: !input reboot_settle
+  toggle_gap: !input toggle_gap
+  watch: !input watch
+  hold_window: !input hold_window
+  quick_retry: !input quick_retry
+  backoff: !input backoff
+  attempt_limit: !input attempt_limit
+  slow_retry: !input slow_retry
+  oh_id: "{{ oh_in if oh_in is string else '' }}"
+  reboot_id: "{{ reboot_in if reboot_in is string else '' }}"
+  node_id: "{{ node_in if node_in is string else '' }}"
+  wanted_id: "{{ wanted_in if wanted_in is string else '' }}"
+  clear_ids: "{{ ([clear_in] if clear_in else []) if clear_in is string else (clear_in or []) | list }}"
+  heater: "{{ state_attr(heater_id, 'friendly_name') or heater_id }}"
+  cool_oc_s: "{{ cooloff_over_current | int }}"
+  cool_oh_s: "{{ (cooloff_overheat * 60) | int }}"
+  settle_s: "{{ reboot_settle | int }}"
+  gap_s: "{{ toggle_gap | int }}"
+  watch_s: "{{ watch | int }}"
+  hold_s: "{{ (hold_window * 60) | int }}"
+  quick_s: "{{ (quick_retry * 60) | int }}"
+  backoff_s: "{{ (backoff * 60) | int }}"
+  slow_s: "{{ (slow_retry * 60) | int }}"
+  limit: "{{ attempt_limit | int }}"
+  trip_grace: 10
+  latch_check: 35
+  stale_margin: 120
+  repeat_window: 86400
+  note_id: "hot_tub_recovery_{{ heater_id | replace('.', '_') }}"
+
+actions:
+  - alias: Read
+    variables:
+      now_ts: "{{ now().timestamp() | int }}"
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub/test_00_harness.py -q`. Expected (replayed): `4 passed`. Then
   `uv run ruff check tests/hot_tub`: no findings.
 - [ ] **Step 5: Commit.**
 
@@ -586,13 +1175,10 @@ git commit -m "feat(hot-tub-recovery): blueprint skeleton, FakePuck and harness 
 - Test: `tests/hot_tub/test_01_helper.py`
 
 **Interfaces:**
-- Consumes: Task 1's fixtures, plus the `Read` variables of "The blueprint's shape".
-- Produces these blocks:
-  - `Guard: helper`, `Read` and `Unusable helper`;
-  - `Decide`, empty for now;
-  - `Write` (with the read-back). Later tasks only set `new`, `event` and `go`.
+- Consumes: Task 1's fixtures.
+- Produces: `Guard: helper`, `Read` (every variable of the shape table), `Decide`'s `choose` with R13 only, and `Write`. Later tasks add options that set `new`, `event` and `go`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_01_helper.py`:
 
 ```python
 """The helper: the guard (D40), unusable values (D4, R13), a missing heater switch (RF5)."""
@@ -603,14 +1189,10 @@ import logging
 import pytest
 from homeassistant.core import HomeAssistant
 
-from .conftest import HELPER_NOTE, IDLE, helper, trip
+from .conftest import HELPER_NOTE, IDLE, helper, loud, trip
 from .fakes import FakePuck
 
 CORPUS = ["not json", "unknown", "", "[]", "42", '{"p":"wait"}', '{"p":"bogus"}']
-
-
-def loud(caplog, level: int = logging.WARNING) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno >= level]
 
 
 @pytest.mark.parametrize("value", CORPUS)
@@ -659,21 +1241,99 @@ async def test_rf5_a_missing_heater_switch_is_quiet(hass: HomeAssistant, puck: F
     assert helper(hass) == json.loads(IDLE) and loud(caplog) == []
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_01_helper.py -q`. Expected: T19 (the corpus), T35 and
-  T36 FAIL. There is no warning, no `…_helper` notification, and the helper is unchanged. `test_t19_a_bare_idle…`
-  and RF5 may already pass, since the skeleton does nothing.
-- [ ] **Step 3: Implement the guard, the parse and the write:**
-  - `Guard: helper`: if not `helper_ok`, `persistent_notification.create` with `notification_id: "{{ note_id
-    }}_helper"`, then `stop`. `helper_ok` is
-    `"{{ states(helper_id) != 'unavailable' and (state_attr(helper_id, 'max') | int(0)) >= 255 }}"`.
-    The notification's message names the helper and asks for max length 255.
-  - `Read`: the variables of "The blueprint's shape", using the `usable` and `s` templates given there.
-  - `Unusable helper`: if not `usable`, `system_log.write` once, and `new` = `{'p': 'idle', 'k': s.k, 'k0': s.k0}`.
-  - `Write`: as in the shape table.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_01_helper.py -q`. Expected (replayed, see Provenance): `9 failed, 2 passed`. Red: `test_t19_an_unusable_helper_is_idle_with_one_warning[42]`, `test_t19_an_unusable_helper_is_idle_with_one_warning[[]]`, `test_t19_an_unusable_helper_is_idle_with_one_warning[]`, `test_t19_an_unusable_helper_is_idle_with_one_warning[not`, `test_t19_an_unusable_helper_is_idle_with_one_warning[unknown]`, `test_t19_an_unusable_helper_is_idle_with_one_warning[{"p":"bogus"}]`, `test_t19_an_unusable_helper_is_idle_with_one_warning[{"p":"wait"}]`, `test_t35_a_short_helper_touches_nothing`, `test_t36_a_missing_helper_touches_nothing`. The bare idle and RF5 pass already: the skeleton does nothing.
+- [ ] **Step 3: Replace the placeholder with the guard, `Read`, `Decide` (R13) and `Write`.**
 
-  Templates must not fail on a missing heater (RF5). Read `states[heater_id].last_changed` only behind
-  `is_state(heater_id, 'off')`.
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass (11 + Task 1's 4).
+  Replace Task 1's placeholder `actions:` (from `actions:` to the end of the file) with:
+
+```yaml
+actions:
+  # ---- D40: no usable helper, no device command; a fixed notification id, no log line ----
+  - alias: "Guard: helper"
+    if:
+      - condition: template
+        value_template: >-
+          {{ not (states(helper_id) != 'unavailable' and (state_attr(helper_id, 'max') | int(0)) >= 255) }}
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: "{{ note_id }}_helper"
+          title: "{{ heater }} recovery"
+          message: >-
+            {{ heater }} recovery needs the Text helper {{ helper_id }} with max length 255. It does nothing until
+            that helper exists with that length.
+      - stop: "the helper is missing or shorter than 255"
+
+  # ---- Read: everything a decision uses, once per run ----
+  - alias: Read
+    variables:
+      tid: "{{ trigger.id }}"
+      now_ts: "{{ now().timestamp() | int }}"
+      parsed: "{{ states(helper_id) | from_json(default=none) }}"
+      usable: >-
+        {{ parsed is mapping and parsed.get('p') in ['idle', 'wait', 'try', 'probe', 'dead']
+           and (parsed.get('p') in ['idle', 'dead'] or parsed.get('due') is number) }}
+      s: >-
+        {% set d = parsed if usable else {'p': 'idle'} %}
+        {{ {'p': d.p, 'n': d.get('n', 0) | int(0), 'due': d.get('due', 0) | int(0), 'c': d.get('c', 'oc'),
+            't0': d.get('t0', 0) | int(0), 'tt': d.get('tt', 0) | int(0), 'st': d.get('st', 0) | int(0),
+            'te': d.get('te', 0) | int(0), 'r': d.get('r', ''), 'told': d.get('told', []) | list,
+            'k': d.get('k', 0) | int(0), 'k0': d.get('k0', now_ts) | int(now_ts)} }}
+      bare: "{{ usable and parsed.get('k') is none and s.p == 'idle' }}"
+      fault_oc: "{{ is_state(oc_id, 'on') }}"
+      fault_oh: "{{ oh_id != '' and is_state(oh_id, 'on') }}"
+      fault_on: "{{ fault_oc or fault_oh }}"
+      cause_now: "{{ 'oh' if fault_oh else 'oc' }}"
+      reachable: >-
+        {{ states(heater_id) not in ['unavailable', 'unknown']
+           and (node_id == '' or not is_state(node_id, 'dead')) }}
+      wanted_set: "{{ wanted_id != '' }}"
+      wanted_tick: "{{ is_state(wanted_id, 'on') if wanted_set else is_state(heater_id, 'on') }}"
+      wanted_trig: >-
+        {{ is_state(wanted_id, 'on') if wanted_set else
+           (is_state(heater_id, 'on') or (is_state(heater_id, 'off')
+            and now_ts - as_timestamp(states[heater_id].last_changed) <= trip_grace)) }}
+      unwanted: "{{ wanted_set and is_state(wanted_id, 'off') }}"
+      own_off: "{{ now_ts - s.tt <= trip_grace or now_ts - s.te <= trip_grace }}"
+      new: null
+      event: ""
+      go: false
+
+  # ---- Decide: the R-table (spec §5.2) for this trigger and phase; sets new, event and go ----
+  - choose:
+      - alias: "R13 unusable helper"
+        conditions:
+          - condition: template
+            value_template: "{{ not usable }}"
+        sequence:
+          - action: system_log.write
+            data:
+              level: warning
+              logger: blueprints.jmgiaever.hot_tub_heater_recovery
+              message: >-
+                {{ helper_id }} held {{ states(helper_id)[:100] }}, which is not an episode; it is reset to idle.
+          - variables:
+              new: "{{ {'p': 'idle', 'k': s.k, 'k0': s.k0} }}"
+  # ---- Write (D2, D40): the whole object, then the read-back; a mismatch stops before any command ----
+  - alias: Write
+    if:
+      - condition: template
+        value_template: "{{ new is mapping }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: "{{ helper_id }}"
+        data:
+          value: "{{ new | to_json }}"
+      - if:
+          - condition: template
+            value_template: "{{ states(helper_id) != new | to_json }}"
+        then:
+          - stop: "the helper does not hold what was written"
+            error: true
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `15 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -691,19 +1351,9 @@ git commit -m "feat(hot-tub-recovery): helper guard, parse and read-back write (
 
 **Interfaces:**
 - Consumes: `Decide` and `Write` from Task 2.
-- Produces in `Decide`:
-  - rule 3 for `idle` (R1/R2) and for `wait`/`dead` (R5b);
-  - rule 4 for `idle` (R1, tick path).
+- Produces: options R1 (trigger path with `wanted_trig`, tick path with `wanted_tick` and `not bare`) and R5b. R1 advances `k`/`k0`; its `repeat` event comes in Task 8.
 
-  The R1 object is
-  `{'p': 'wait', 'n': 0, 'due': now_ts + (cool_oh_s if c == 'oh' else cool_oc_s), 'c': c, 't0': now_ts,
-  'tt': now_ts, 'st': 0, 'te': 0, 'r': '', 'told': [], 'k': k_new, 'k0': k0_new}`, with `c` = `cause_now`.
-  The counter is
-  `k_new: "{{ 1 if now_ts - s.k0 >= repeat_window else s.k + 1 }}"` and
-  `k0_new: "{{ now_ts if now_ts - s.k0 >= repeat_window else s.k0 }}"`.
-  The `repeat` message comes in Task 8.
-
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_02_start.py`:
 
 ```python
 """Starting an episode: R1 (trigger and tick paths), R2, the trip grace (D5, D48), the cause (D7), R5b (D36)."""
@@ -712,7 +1362,7 @@ import json
 
 from homeassistant.core import HomeAssistant
 
-from .conftest import IDLE, helper, settle, trip
+from .conftest import IDLE, helper, trip
 from .fakes import HEATER, OC, OH, FakePuck
 
 
@@ -749,13 +1399,13 @@ async def test_t18_a_missed_trip_starts_on_the_tick(hass: HomeAssistant, puck: F
 
 async def test_t25_overheat_wins_when_both_read_on(hass: HomeAssistant, puck: FakePuck, seen, clock,
                                                    recovery) -> None:
-    await recovery()
+    # Both on before the automation exists, so one evaluation (the tick) reads both (review I1: two back-to-back
+    # trips run the first trigger's run inside the first state write, before the second sensor is on).
+    await recovery(initial={OH: "on", OC: "on"})
     t = int(clock.now())
-    puck.trip(OH)
-    puck.trip(OC)
-    await settle()
+    await clock.advance(31)                                     # the tick at t + 30
     state = helper(hass)
-    assert (state["p"], state["c"], state["due"]) == ("wait", "oh", t + 600)
+    assert (state["p"], state["c"], state["due"]) == ("wait", "oh", t + 30 + 600)
 
 
 async def test_t28_trips_during_wait(hass: HomeAssistant, puck: FakePuck, seen, clock, recovery) -> None:
@@ -779,14 +1429,40 @@ async def test_t34_no_grace_on_the_tick_path(hass: HomeAssistant, puck: FakePuck
     assert helper(hass) == json.loads(IDLE) and puck.calls == []
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_02_start.py -q`. Expected: T16, T18, T25 and T28
-  FAIL (the helper stays idle). T2 and T34 pass already: nothing starts yet.
-- [ ] **Step 3: Implement rules 3 and 4 for `idle`, and R5b, in `Decide`.**
-  - The trigger path uses `wanted_trig`; the tick path uses `wanted_tick` (D48).
-  - R5b sets `tt` = `now_ts`. For an overheat (the trigger id is `oh`, or `cause_now` is `oh`), it also sets `c` =
-    `oh` and, in `wait`, `due = [s.due, now_ts + cool_oh_s] | max`.
-  - Nothing switches anything yet.
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_02_start.py -q`. Expected (replayed, see Provenance): `4 failed, 2 passed`. Red: `test_t16_an_off_2_s_before_the_trip_still_starts_the_episode`, `test_t18_a_missed_trip_starts_on_the_tick`, `test_t25_overheat_wins_when_both_read_on`, `test_t28_trips_during_wait`. T2 and T34 pass already: nothing starts yet.
+- [ ] **Step 3: Add R1 and R5b to `Decide`.**
+
+  Insert after option `R13 unusable helper`:
+
+```yaml
+      - alias: "R1 an episode starts"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ s.p == 'idle' and ((tid in ['oc', 'oh'] and wanted_trig)
+                 or (tid == 'tick' and not bare and fault_on and wanted_tick)) }}
+        sequence:
+          - variables:
+              k_new: "{{ 1 if now_ts - s.k0 >= repeat_window else s.k + 1 }}"
+              k0_new: "{{ now_ts if now_ts - s.k0 >= repeat_window else s.k0 }}"
+              c_new: "{{ 'oh' if (tid == 'oh' or cause_now == 'oh') else 'oc' }}"
+          - variables:
+              new: >-
+                {{ {'p': 'wait', 'n': 0, 'due': now_ts + (cool_oh_s if c_new == 'oh' else cool_oc_s), 'c': c_new,
+                    't0': now_ts, 'tt': now_ts, 'st': 0, 'te': 0, 'r': '', 'told': [], 'k': k_new, 'k0': k0_new} }}
+      - alias: "R5b a trip in wait or dead"
+        conditions:
+          - condition: template
+            value_template: "{{ tid in ['oc', 'oh'] and s.p in ['wait', 'dead'] }}"
+        sequence:
+          - variables:
+              new: >-
+                {% set oh = tid == 'oh' or cause_now == 'oh' %}
+                {{ dict(s, tt=now_ts, c='oh' if oh else s.c,
+                        due=[s.due, now_ts + cool_oh_s] | max if (oh and s.p == 'wait') else s.due) }}
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `21 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -804,29 +1480,9 @@ git commit -m "feat(hot-tub-recovery): episode start, trip grace, cause and R5b 
 
 **Interfaces:**
 - Consumes: R1 from Task 3.
-- Produces:
-  - `Decide` rule 4 for `wait` (R3: `go` when `reachable`; nothing else yet) and for `probe` past `due` (R10 only:
-    `reachable`, no fault and the switch `on` → `{"p":"idle","r":"held","k":s.k,"k0":s.k0}`, P6).
-  - The `Attempt` block:
-    1. If `reboot_id != ''`: `switch.turn_off` then `switch.turn_on` on it, then `delay` of `settle_s`.
-    2. If `clear_ids`: `button.press` on them.
-    3. `delay` of `latch_check`, then the fault check. A fault `on` gives `r` = `fault`, with no heater command.
-    4. `t_off: "{{ now().timestamp() }}"`, `switch.turn_off` the heater, `delay` of `gap_s`, `switch.turn_on`.
-    5. `wait_for_trigger` on the two fault sensors (`from: "off"`, `to: "on"`) with timeout `watch_s`. Then:
-       - re-read the faults (→ `trip`);
-       - else `fresh_on` (→ `held`);
-       - else `notup`.
-  - Every service call in steps 1–4 has `continue_on_error: true`.
-  - `fresh_on` is `"{{ is_state(heater_id, 'on') and as_timestamp(states[heater_id].last_changed) > t_off }}"`.
-  - The outcome:
-    - `held` → R7 (`p` `probe`, `due` = `st + hold_s`);
-    - `trip`/`fault` → R6 with `tt` = `te` = now and `c` = the sensor's cause;
-    - `notup` → R6 with `te` = now.
-  - R6's `due` = now + `fail_delay`. In this task `fail_delay` is `"{{ quick_s }}"`; Task 5 puts in the full
-    template.
-  - Then the second `Write` (the `Tell` copy comes in Task 5).
+- Produces: option R3 (writes the `try` object through `Write` before the first command), option R10 without its fault check (m5: Task 5 adds it), the attempt steps 1–5 (no heater-`off` watch yet), `Outcome` with R7 and R6 (`fail_delay` = `quick_s`, `limit_now` false until Task 5), and the second `Write`. Every service call in steps 1–4 has `continue_on_error: true`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_03_attempt.py`:
 
 ```python
 """The attempt (§5.3): reboot, settle, clear, latch check, off and on, watch; R3, R6, R7, R10."""
@@ -888,7 +1544,9 @@ async def test_t20_a_raising_turn_on_is_notup(hass: HomeAssistant, puck: FakePuc
     state = helper(hass)
     assert (state["p"], state["r"], state["n"]) == ("wait", "notup", 1)
     assert hass.states.get(HEATER).state == "off" and state["due"] == state["te"] + 60
-    assert "Error executing script" not in caplog.text and "Unexpected error" not in caplog.text
+    # HA logs "Error executing script" at ERROR for every raising step, continue_on_error or not
+    # (helpers/script.py:621-622, review I3); an unhandled one is "Unexpected error".
+    assert "Unexpected error" not in caplog.text
 
 
 async def test_t21_a_reboot_switch_already_on_is_written_off_then_on(hass: HomeAssistant, puck: FakePuck, seen,
@@ -924,13 +1582,173 @@ async def test_rf4_a_hand_written_wait_runs_the_attempt(hass: HomeAssistant, puc
     assert helper(hass)["p"] == "probe" and len(switch_ons(puck)) == 1
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_03_attempt.py -q`. Expected: FAIL, because no attempt
-  runs (`starts(puck)` stays empty, so `until` raises its assertion).
-- [ ] **Step 3: Implement R3, the `Attempt` block, R6 (quick only), R7 and R10.**
-  - R3 writes the `try` object (see "The blueprint's shape") **through `Write` before the first command**. Keep it
-    as `try_obj` for Task 7's P2.
-  - The attempt's `n` is the `try` object's `n`.
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_03_attempt.py -q`. Expected (replayed, see Provenance): `8 failed`. Red: `test_rf4_a_hand_written_wait_runs_the_attempt`, `test_t1_happy_path_over_current`, `test_t20_a_raising_turn_on_is_notup`, `test_t21_a_reboot_switch_already_on_is_written_off_then_on`, `test_t22_an_attempt_without_optional_inputs`, `test_t37_the_latch_check_waits_for_the_devices_repeat`, `test_t8_an_overheat_waits_10_min`, `test_t9_a_fault_still_on_after_the_reboot_blocks_the_switch_on`.
+- [ ] **Step 3: Add R3, R10 (no fault check yet), the attempt, `Outcome` and the second `Write`.**
+
+  Insert after option `R5b a trip in wait or dead`:
+
+```yaml
+      - alias: "R3 the attempt is due"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ s.p == 'wait' and tid == 'tick' and now_ts >= s.due and reachable
+                 and (not wanted_set or wanted_tick) }}
+        sequence:
+          - variables:
+              new: >-
+                {{ dict(s, p='try', n=s.n + 1, st=now_ts, r='',
+                        due=now_ts + settle_s + latch_check + gap_s + watch_s + stale_margin) }}
+              go: true
+      - alias: "R10 the restart held"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ s.p == 'probe' and tid == 'tick' and now_ts >= s.due and reachable
+                 and is_state(heater_id, 'on') }}
+        sequence:
+          - variables:
+              new: "{{ {'p': 'idle', 'r': 'held', 'k': s.k, 'k0': s.k0} }}"
+```
+
+  Insert after the first `Write`:
+
+```yaml
+  # ---- Attempt (§5.3): only when R3 wrote the try object ----
+  - alias: Attempt
+    if:
+      - condition: template
+        value_template: "{{ not go }}"
+    then:
+      - stop: "no attempt is due"
+  - variables:
+      try_obj: "{{ new }}"
+      s: "{{ new }}"
+      watched: ""
+  - alias: "Step 1: reboot"
+    if:
+      - condition: template
+        value_template: "{{ reboot_id != '' }}"
+    then:
+      - action: switch.turn_off
+        target:
+          entity_id: "{{ reboot_id }}"
+        continue_on_error: true
+      - action: switch.turn_on
+        target:
+          entity_id: "{{ reboot_id }}"
+        continue_on_error: true
+      - delay:
+          seconds: "{{ settle_s }}"
+  - alias: "Step 2: clear"
+    if:
+      - condition: template
+        value_template: "{{ clear_ids | length > 0 }}"
+    then:
+      - action: button.press
+        target:
+          entity_id: "{{ clear_ids }}"
+        continue_on_error: true
+  - alias: "Step 3: latch check"
+    delay:
+      seconds: "{{ latch_check }}"
+  - variables:
+      fault_oc: "{{ is_state(oc_id, 'on') }}"
+      fault_oh: "{{ oh_id != '' and is_state(oh_id, 'on') }}"
+      fault_on: "{{ fault_oc or fault_oh }}"
+      r: "{{ 'fault' if fault_on else '' }}"
+  - alias: "Step 4: off and on, step 5: watch"
+    if:
+      - condition: template
+        value_template: "{{ r == '' }}"
+    then:
+      - variables:
+          t_off: "{{ now().timestamp() }}"
+      - alias: Heater off
+        action: switch.turn_off
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+      - delay:
+          seconds: "{{ gap_s }}"
+      - alias: Heater on
+        action: switch.turn_on
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+      - alias: "Step 5: watch"
+        wait_for_trigger:
+          - trigger: state
+            entity_id: !input over_current_sensor
+            from: "off"
+            to: "on"
+            id: oc
+          - trigger: state
+            entity_id: !input overheat_sensor
+            from: "off"
+            to: "on"
+            id: oh
+        timeout:
+          seconds: "{{ watch_s }}"
+        continue_on_timeout: true
+      - variables:
+          watched: "{{ wait.trigger.id if wait.trigger else '' }}"
+      - variables:
+          fault_oc: "{{ is_state(oc_id, 'on') }}"
+          fault_oh: "{{ oh_id != '' and is_state(oh_id, 'on') }}"
+          fault_on: "{{ fault_oc or fault_oh }}"
+          fresh_on: >-
+            {{ is_state(heater_id, 'on') and as_timestamp(states[heater_id].last_changed) > t_off }}
+          r: >-
+            {{ 'trip' if watched in ['oc', 'oh'] or fault_on else
+               'notup' if not fresh_on else 'held' }}
+  - alias: Outcome
+    variables:
+      now_ts: "{{ now().timestamp() | int }}"
+      n_fail: "{{ s.n }}"
+      c_fail: "{{ 'oh' if (watched == 'oh' or fault_oh) else ('oc' if (watched == 'oc' or fault_oc) else s.c) }}"
+      fail_delay: "{{ quick_s }}"
+      limit_now: false
+  - choose:
+      - alias: "R7 the watch passed"
+        conditions:
+          - condition: template
+            value_template: "{{ r == 'held' }}"
+        sequence:
+          - variables:
+              new: "{{ dict(s, p='probe', r='held', te=now_ts, due=s.st + hold_s) }}"
+              event: ""
+      - alias: "R6 the attempt failed"
+        conditions:
+          - condition: template
+            value_template: "{{ r in ['trip', 'fault', 'notup'] }}"
+        sequence:
+          - variables:
+              new: >-
+                {{ dict(s, p='wait', r=r, te=now_ts, tt=now_ts if r in ['trip', 'fault'] else s.tt, c=c_fail,
+                        due=now_ts + fail_delay, told=s.told + (['limit'] if limit_now else [])) }}
+              event: "{{ 'limit' if limit_now else '' }}"
+
+  # ---- Write (D2, D40): the whole object, then the read-back; a mismatch stops before any command ----
+  - alias: Write
+    if:
+      - condition: template
+        value_template: "{{ new is mapping }}"
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: "{{ helper_id }}"
+        data:
+          value: "{{ new | to_json }}"
+      - if:
+          - condition: template
+            value_template: "{{ states(helper_id) != new | to_json }}"
+        then:
+          - stop: "the helper does not hold what was written"
+            error: true
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `29 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -948,22 +1766,9 @@ git commit -m "feat(hot-tub-recovery): the attempt — reboot, clear, 35-s latch
 
 **Interfaces:**
 - Consumes: the attempt from Task 4.
-- Produces:
-  - the full `fail_delay` and `limit_now` templates (see "The blueprint's shape"), in both places;
-  - R8 in `Decide`:
-    - trigger `oc`/`oh` in `probe`;
-    - and a tick in `probe` that reads a fault, after the `due` branch (P4);
-  - R10 now needs no fault `on`;
-  - the `Tell` block (both copies) for `event` = `limit`:
-    - `told` gets `limit` in the same write;
-    - the message variables of §6.2;
-    - `persistent_notification.create` with `notification_id: "{{ note_id }}"`, `title: "{{ recovery_title }}"` and
-      `message: "{{ recovery_message }}"`;
-    - then `- sequence: !input notify_actions` with `continue_on_error: true`, last.
-  - `recovery_message` for every event is one `choose`-free template keyed on `event`, with the Global Constraints
-    copy. Write all five texts now; later tasks only set the event.
+- Produces: the `Decide` variables (the full `fail_delay` and `limit_now`), the same two templates in `Outcome`, option R8 (a fault trigger, or a tick that reads a fault, after the due branches: P4), R10's fault check, and both `Tell` copies with all five message texts.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_04_schedule.py`:
 
 ```python
 """Failures and the schedule: R6, R8, R9 (D14–D16, D26, D28, D37), the limit message."""
@@ -1073,10 +1878,157 @@ async def test_rf3_a_limit_of_one_messages_at_the_first_failure(hass: HomeAssist
     assert a1 + 75 + 3600 <= a2 < a1 + 75 + 3660
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_04_schedule.py -q`. Expected: T4, T5, T10, T10b, T23,
-  T29 and RF3 FAIL. T3 passes already (Task 4 retries after `quick_retry`).
-- [ ] **Step 3: Implement the full R9 schedule, R8 (P4 order), R10's fault check and the `Tell` block for `limit`.**
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_04_schedule.py -q`. Expected (replayed, see Provenance): `7 failed, 1 passed`. Red: `test_rf3_a_limit_of_one_messages_at_the_first_failure`, `test_t10_a_trip_in_the_probe_is_a_failure`, `test_t10b_a_recover_trip_cycle_reaches_the_limit`, `test_t23_an_overheat_failure_waits_10_min`, `test_t29_a_fault_back_at_the_end_of_the_hold_is_a_failure`, `test_t4_two_failures_back_off_10_min`, `test_t5_one_limit_message_then_hourly`. T3 passes already: Task 4 retries after `quick_retry`.
+- [ ] **Step 3: Add the schedule, R8, R10's fault check and `Tell`.**
+
+  Insert after the `# ---- Decide` comment:
+
+```yaml
+  - alias: Decide
+    variables:
+      n_fail: "{{ s.n }}"
+      c_fail: "{{ cause_now if fault_on else s.c }}"
+      fail_delay: >-
+        {% set base = slow_s if n_fail >= limit else (quick_s if n_fail == 1 else backoff_s) %}
+        {{ [base, cool_oh_s] | max if c_fail == 'oh' else base }}
+      limit_now: "{{ n_fail >= limit and 'limit' not in s.told }}"
+```
+
+  Replace option `R10 the restart held` with this, which also adds option `R8 a trip in the probe` in file order:
+
+```yaml
+      - alias: "R10 the restart held"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ s.p == 'probe' and tid == 'tick' and now_ts >= s.due and reachable and not fault_on
+                 and is_state(heater_id, 'on') }}
+        sequence:
+          - variables:
+              new: "{{ {'p': 'idle', 'r': 'held', 'k': s.k, 'k0': s.k0} }}"
+      - alias: "R8 a trip in the probe"
+        conditions:
+          - condition: template
+            value_template: "{{ s.p == 'probe' and (tid in ['oc', 'oh'] or (tid == 'tick' and fault_on)) }}"
+        sequence:
+          - variables:
+              new: >-
+                {{ dict(s, p='wait', r='trip', tt=now_ts, c=c_fail, due=now_ts + fail_delay,
+                        told=s.told + (['limit'] if limit_now else [])) }}
+              event: "{{ 'limit' if limit_now else '' }}"
+```
+
+  Insert after the first `Write`:
+
+```yaml
+  # ---- Tell (§6.2, D43): after the write, the persistent notification, then notify_actions last ----
+  - alias: Tell
+    if:
+      - condition: template
+        value_template: "{{ event != '' }}"
+    then:
+      - variables:
+          recovery_event: "{{ event }}"
+          recovery_title: "{{ heater }} recovery"
+          attempts: "{{ (new if 'n' in new else s).n }}"
+          cause: "{{ 'overheat' if (new if 'c' in new else s).c == 'oh' else 'over-current' }}"
+          recovery_message: >-
+            {%- set stop_hint = 'To end it, set ' ~ helper_id ~ ' to {"p":"idle"}; turning the automation off only pauses it.' -%}
+            {%- if event == 'limit' -%}
+            {{ heater }}: {{ cause }} — {{ attempts }} restarts failed. Trying again every {{ slow_retry | int }} min until it works. {{ stop_hint }}
+            {%- elif event == 'dead' -%}
+            {{ heater }}: {{ cause }}, but the Z-Wave device does not answer. Recovery is paused until it is back, and then it switches the heater on again. {{ stop_hint }}
+            {%- elif event == 'stop' -%}
+            {{ heater }}: switched off, so recovery has stopped.
+            {%- elif event == 'recovered' -%}
+            {{ heater }} has run for {{ hold_window | int }} min without a fault after {{ attempts }} restarts.
+            {%- else -%}
+            {{ heater }}: {{ new.k }} faults in the last 24 h. Something keeps tripping it.
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ event in ['limit', 'dead'] }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: "{{ note_id }}"
+                  title: "{{ recovery_title }}"
+                  message: "{{ recovery_message }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ event in ['recovered', 'stop'] }}"
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: "{{ note_id }}"
+      - sequence: !input notify_actions
+        continue_on_error: true
+```
+
+  Replace `Outcome` with this (the whole block, with its change):
+
+```yaml
+  - alias: Outcome
+    variables:
+      now_ts: "{{ now().timestamp() | int }}"
+      n_fail: "{{ s.n }}"
+      c_fail: "{{ 'oh' if (watched == 'oh' or fault_oh) else ('oc' if (watched == 'oc' or fault_oc) else s.c) }}"
+      fail_delay: >-
+        {% set base = slow_s if n_fail >= limit else (quick_s if n_fail == 1 else backoff_s) %}
+        {{ [base, cool_oh_s] | max if c_fail == 'oh' else base }}
+      limit_now: "{{ n_fail >= limit and 'limit' not in s.told }}"
+```
+
+  Insert after the second `Write`:
+
+```yaml
+  # ---- Tell (§6.2, D43): after the write, the persistent notification, then notify_actions last ----
+  - alias: Tell
+    if:
+      - condition: template
+        value_template: "{{ event != '' }}"
+    then:
+      - variables:
+          recovery_event: "{{ event }}"
+          recovery_title: "{{ heater }} recovery"
+          attempts: "{{ (new if 'n' in new else s).n }}"
+          cause: "{{ 'overheat' if (new if 'c' in new else s).c == 'oh' else 'over-current' }}"
+          recovery_message: >-
+            {%- set stop_hint = 'To end it, set ' ~ helper_id ~ ' to {"p":"idle"}; turning the automation off only pauses it.' -%}
+            {%- if event == 'limit' -%}
+            {{ heater }}: {{ cause }} — {{ attempts }} restarts failed. Trying again every {{ slow_retry | int }} min until it works. {{ stop_hint }}
+            {%- elif event == 'dead' -%}
+            {{ heater }}: {{ cause }}, but the Z-Wave device does not answer. Recovery is paused until it is back, and then it switches the heater on again. {{ stop_hint }}
+            {%- elif event == 'stop' -%}
+            {{ heater }}: switched off, so recovery has stopped.
+            {%- elif event == 'recovered' -%}
+            {{ heater }} has run for {{ hold_window | int }} min without a fault after {{ attempts }} restarts.
+            {%- else -%}
+            {{ heater }}: {{ new.k }} faults in the last 24 h. Something keeps tripping it.
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ event in ['limit', 'dead'] }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: "{{ note_id }}"
+                  title: "{{ recovery_title }}"
+                  message: "{{ recovery_message }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ event in ['recovered', 'stop'] }}"
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: "{{ note_id }}"
+      - sequence: !input notify_actions
+        continue_on_error: true
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `37 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -1093,19 +2045,10 @@ git commit -m "feat(hot-tub-recovery): failure schedule, probe trips and the lim
 - Test: `tests/hot_tub/test_05_dead.py`
 
 **Interfaces:**
-- Consumes: the `Tell` block from Task 5.
-- Produces:
-  - R4 (`wait` past `due`, not `reachable` → `{… 'p': 'dead', 'due': 0}`, plus event `dead` if `'dead' not in
-    s.told`).
-  - R6d: the attempt's time-out branch checks `reachable` **before** `fresh_on` → `r` = `dead`, `p` = `dead`, the
-    `dead` event once.
-  - R10u: `probe` past `due`, not reachable → no write, except event `dead` once when `'limit' in s.told and 'dead'
-    not in s.told`.
-  - R10f: reachable, no fault, switch not `on` → R6-like failure with `r` = `notup`.
-  - R11: `dead` and `reachable`, on a tick or on the `alive` trigger → `wait` with `due` = `now_ts`. *n* is kept.
-  - The `Tell` block creates the persistent notification for `dead` too.
+- Consumes: `Tell` from Task 5 (it already creates the notification for `dead`).
+- Produces: options R4, R10u (with its one `dead` message after `limit`, D39), R10f and R11 (on a tick or the `alive` trigger), the watch's reachability (`r` = `dead`) and the outcome option R6d.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_05_dead.py`:
 
 ```python
 """Reachability and the dead node: R4, R6d, R10u, R10f, R11 (D18, D19, D35, D38, D39)."""
@@ -1113,7 +2056,7 @@ git commit -m "feat(hot-tub-recovery): failure schedule, probe trips and the lim
 import pytest
 from homeassistant.core import HomeAssistant
 
-from .conftest import events, helper, starts, switch_ons, trip
+from .conftest import NOTE, episode, events, helper, set_helper, starts, switch_ons, trip
 from .fakes import HEATER, OC, FakePuck
 
 
@@ -1135,7 +2078,7 @@ async def test_t11_a_dead_node_at_the_due_time(hass: HomeAssistant, puck: FakePu
     puck.alive()
     back = clock.now()
     a2 = await clock.until(lambda: len(starts(puck)) == 2, 120, "attempt 2")
-    assert a2 < back + 60
+    assert a2 <= back + 60                                      # R11 at once (alive), the attempt at the next tick
     await clock.advance(200)
     assert (helper(hass)["p"], helper(hass)["n"]) == ("probe", 2)
 
@@ -1149,7 +2092,7 @@ async def test_t12_an_unavailable_switch_is_unreachable(hass: HomeAssistant, puc
     puck.alive()
     back = clock.now()
     a2 = await clock.until(lambda: len(starts(puck)) == 2, 180, "attempt 2")
-    assert a2 < back + 120
+    assert a2 <= back + 120                                     # R11 at the next tick, the attempt at the one after
 
 
 async def test_t27_the_node_back_after_a_power_cut(hass: HomeAssistant, puck: FakePuck, seen, clock,
@@ -1194,12 +2137,145 @@ async def test_t31_the_node_dies_in_the_probe(hass: HomeAssistant, puck: FakePuc
     await clock.advance(61)
     assert (helper(hass)["p"], helper(hass)["r"]) == ("wait", "notup")
     await clock.until(lambda: len(switch_ons(puck)) == 2, 200, "attempt 2's switch-on")
+
+
+async def test_t31_the_hold_ends_while_dead_after_the_limit(hass: HomeAssistant, puck: FakePuck, seen, clock,
+                                                           recovery) -> None:
+    """R10u's one message (D39, review m3): he was told "trying again every 60 min", and that has stopped."""
+    await recovery()
+    now = int(clock.now())
+    await set_helper(hass, episode(p="probe", n=4, due=now + 60, st=now - 3540, r="held", told=["limit"]))
+    puck.dead("raise")
+    await clock.advance(91)                                     # the tick at due (now + 90)
+    state = helper(hass)
+    assert (state["p"], state["told"]) == ("probe", ["limit", "dead"])
+    assert events(seen) == ["dead"] and [c.data["notification_id"] for c in seen.create] == [NOTE]
+    await clock.advance(120)
+    assert events(seen) == ["dead"] and puck.calls == []
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_05_dead.py -q`. Expected: FAIL. Without R4 the attempt
-  runs against the dead node, and T30's watch ends `notup`, not `dead`.
-- [ ] **Step 3: Implement R4, R6d, R10u, R10f, R11 and the `dead` notification.**
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_05_dead.py -q`. Expected (replayed, see Provenance): `7 failed`. Red: `test_t11_a_dead_node_at_the_due_time`, `test_t12_an_unavailable_switch_is_unreachable`, `test_t27_the_node_back_after_a_power_cut`, `test_t30_the_node_dies_at_the_first_command[raise]`, `test_t30_the_node_dies_at_the_first_command[silent]`, `test_t31_the_hold_ends_while_dead_after_the_limit`, `test_t31_the_node_dies_in_the_probe`.
+- [ ] **Step 3: Add R4, R10u, R10f, R11, the watch's `dead` and R6d.**
+
+  Insert after option `R3 the attempt is due`:
+
+```yaml
+      - alias: "R4 the node is unreachable when the attempt is due"
+        conditions:
+          - condition: template
+            value_template: "{{ s.p == 'wait' and tid == 'tick' and now_ts >= s.due and not reachable }}"
+        sequence:
+          - variables:
+              new: "{{ dict(s, p='dead', due=0, told=s.told + ([] if 'dead' in s.told else ['dead'])) }}"
+              event: "{{ '' if 'dead' in s.told else 'dead' }}"
+      - alias: "R10u the hold window ended while the node is unreachable"
+        conditions:
+          - condition: template
+            value_template: "{{ s.p == 'probe' and tid == 'tick' and now_ts >= s.due and not reachable }}"
+        sequence:
+          - variables:
+              event: "{{ 'dead' if ('limit' in s.told and 'dead' not in s.told) else '' }}"
+          - variables:
+              new: "{{ dict(s, told=s.told + ['dead']) if event == 'dead' else none }}"
+```
+
+  Insert after option `R10 the restart held`:
+
+```yaml
+      - alias: "R10f the heater is not on at the end of the hold window"
+        conditions:
+          - condition: template
+            value_template: "{{ s.p == 'probe' and tid == 'tick' and now_ts >= s.due and reachable and not fault_on }}"
+        sequence:
+          - variables:
+              new: >-
+                {{ dict(s, p='wait', r='notup', c=c_fail, due=now_ts + fail_delay,
+                        told=s.told + (['limit'] if limit_now else [])) }}
+              event: "{{ 'limit' if limit_now else '' }}"
+```
+
+  Insert after option `R8 a trip in the probe`:
+
+```yaml
+      - alias: "R11 the node is back"
+        conditions:
+          - condition: template
+            value_template: "{{ s.p == 'dead' and tid in ['tick', 'alive'] and reachable }}"
+        sequence:
+          - variables:
+              new: "{{ dict(s, p='wait', due=now_ts) }}"
+```
+
+  Replace `Step 4: off and on, step 5: watch` with this (the whole block, with its change):
+
+```yaml
+  - alias: "Step 4: off and on, step 5: watch"
+    if:
+      - condition: template
+        value_template: "{{ r == '' }}"
+    then:
+      - variables:
+          t_off: "{{ now().timestamp() }}"
+      - alias: Heater off
+        action: switch.turn_off
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+      - delay:
+          seconds: "{{ gap_s }}"
+      - alias: Heater on
+        action: switch.turn_on
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+      - alias: "Step 5: watch"
+        wait_for_trigger:
+          - trigger: state
+            entity_id: !input over_current_sensor
+            from: "off"
+            to: "on"
+            id: oc
+          - trigger: state
+            entity_id: !input overheat_sensor
+            from: "off"
+            to: "on"
+            id: oh
+        timeout:
+          seconds: "{{ watch_s }}"
+        continue_on_timeout: true
+      - variables:
+          watched: "{{ wait.trigger.id if wait.trigger else '' }}"
+      - variables:
+          fault_oc: "{{ is_state(oc_id, 'on') }}"
+          fault_oh: "{{ oh_id != '' and is_state(oh_id, 'on') }}"
+          fault_on: "{{ fault_oc or fault_oh }}"
+          reachable: >-
+            {{ states(heater_id) not in ['unavailable', 'unknown']
+               and (node_id == '' or not is_state(node_id, 'dead')) }}
+          fresh_on: >-
+            {{ is_state(heater_id, 'on') and as_timestamp(states[heater_id].last_changed) > t_off }}
+          r: >-
+            {{ 'trip' if watched in ['oc', 'oh'] or fault_on else
+               'dead' if not reachable else
+               'notup' if not fresh_on else 'held' }}
+```
+
+  Insert after outcome option `R7 …`:
+
+```yaml
+      - alias: "R6d the node is unreachable at the end of the watch"
+        conditions:
+          - condition: template
+            value_template: "{{ r == 'dead' }}"
+        sequence:
+          - variables:
+              new: >-
+                {{ dict(s, p='dead', r='dead', te=now_ts, due=0,
+                        told=s.told + ([] if 'dead' in s.told else ['dead'])) }}
+              event: "{{ '' if 'dead' in s.told else 'dead' }}"
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `44 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -1217,22 +2293,9 @@ git commit -m "feat(hot-tub-recovery): reachability and the dead node (W-8 R4, R
 
 **Interfaces:**
 - Consumes: everything so far.
-- Produces:
-  - `Decide` rule 1 (`wanted_entity` reads `off`, by trigger or tick, in `wait`/`probe`/`dead`).
-  - Rule 2: the `off` trigger, not `own_off` → `wait_for_trigger` on the faults for `trip_grace`. A fault is a trip
-    for this phase: R5b in `wait`/`dead`, R8 in `probe`, with `cause_now` read again. Otherwise cancel.
-  - The cancel writes `{"p":"idle","r":"cancel","k":s.k,"k0":s.k0}` (P6). It sets event `stop` if `'limit' in
-    s.told or 'dead' in s.told`, and `Tell` dismisses the notification for `stop`.
-  - Rule 4 for a bare idle (P1).
-  - R3 also needs `wanted_tick` when `wanted_set`.
-  - The attempt:
-    - at step 4, before the heater `off`, it checks `wanted_entity` (`off` → cancel) and P2
-      (`states(helper_id) == try_obj | to_json`, else `stop` with no write);
-    - in step 5, a second `wait_for_trigger` trigger is the heater `from: "on"` `to: "off"`. A heater `off` waits up
-      to `trip_grace` for a fault (→ `trip`), else cancels;
-    - before the outcome write it checks P2 again.
+- Produces: `Decide: the heater's off` (rule 2), options P1 and R5, P2's two checks, `Step 4: wanted`, the watch's heater-`off` trigger with its grace, and the outcome option R5. The cancel writes `{"p":"idle","r":"cancel","k":…,"k0":…}` (P6) and sets `stop` only if `limit` or `dead` was told.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_06_cancel.py`:
 
 ```python
 """Cancels and hand stops: R5 with the two-sided grace (D21, D42, D49, D50), wanted_entity (D20), P1, P2."""
@@ -1384,13 +2447,16 @@ async def test_t33_wanted_off_in_probe_and_in_dead_cancels(hass: HomeAssistant, 
 async def test_t43_an_off_4_s_before_an_overheat_does_not_cancel(hass: HomeAssistant, puck: FakePuck, seen, clock,
                                                                  recovery) -> None:
     await recovery(cooloff_over_current=600)
+    t = int(clock.now())
     await trip(puck)
     await clock.advance(120)
     puck.set(HEATER, "off")
     await clock.advance(4)
     await trip(puck, OH)
     await clock.advance(10)
-    assert (helper(hass)["p"], helper(hass)["c"]) == ("wait", "oh")
+    state = helper(hass)
+    # the same episode (t0, k), not a cancel followed by a new one (review I2)
+    assert (state["p"], state["c"], state["t0"], state["k"]) == ("wait", "oh", t, 1)
 
 
 async def test_t44_the_reboots_late_off_does_not_cancel(hass: HomeAssistant, puck: FakePuck, seen, clock,
@@ -1439,13 +2505,174 @@ async def test_rf2_a_hand_stop_during_an_attempt_wins(hass: HomeAssistant, puck:
     assert helper(hass)["p"] == "idle"
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_06_cancel.py -q`. Expected:
-  - FAIL: T15 (both), T17 (wait cancel, steps 1–3), T32, T33, RF1 and RF2.
-  - Already pass: T16, T28, T43 and T44 (nothing cancels yet). Task 11's mutations M26, M43, M60 and M59 are their
-    real proof.
-- [ ] **Step 3: Implement rules 1 and 2, the bare-idle rule (P1), the `wanted` checks, the watch's heater `off`,
-  P2's two checks and the `stop` event.**
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_06_cancel.py -q`. Expected (replayed, see Provenance): `9 failed, 6 passed`. Red: `test_rf1_a_hand_stop_while_dead_holds`, `test_rf2_a_hand_stop_during_an_attempt_wins`, `test_t15_a_manual_off_after_the_limit_sends_stop`, `test_t15_a_manual_off_in_wait_cancels_silently`, `test_t17_wanted_off_during_steps_1_to_3_blocks_the_switch_on`, `test_t17_wanted_off_in_wait_cancels`, `test_t32_a_manual_off_in_the_watch_cancels`, `test_t33_wanted_off_in_probe_and_in_dead_cancels`, `test_t33_wanted_off_in_the_watch_cancels_at_the_next_tick`. T16, T28, T43 and T44 pass already, since nothing cancels yet. Task 11's mutations M26, M43, M60 and M59 are their real proof.
+- [ ] **Step 3: Add rule 2, P1, R5, P2's checks, step 4's `wanted` check and the watch's `off`.**
+
+  Insert after `Read`:
+
+```yaml
+  # ---- rule 2 (D49): the heater's off in wait, probe or dead is a trip if a fault turns on within the grace ----
+  - alias: "Decide: the heater's off"
+    if:
+      - condition: template
+        value_template: "{{ usable and tid == 'off' and s.p in ['wait', 'probe', 'dead'] and not own_off }}"
+    then:
+      - wait_for_trigger:
+          - trigger: state
+            entity_id: !input over_current_sensor
+            from: "off"
+            to: "on"
+            id: oc
+          - trigger: state
+            entity_id: !input overheat_sensor
+            from: "off"
+            to: "on"
+            id: oh
+        timeout:
+          seconds: "{{ trip_grace }}"
+        continue_on_timeout: true
+      - variables:
+          now_ts: "{{ now().timestamp() | int }}"
+          fault_oc: "{{ is_state(oc_id, 'on') }}"
+          fault_oh: "{{ oh_id != '' and is_state(oh_id, 'on') }}"
+          fault_on: "{{ fault_oc or fault_oh }}"
+          cause_now: "{{ 'oh' if fault_oh else 'oc' }}"
+          tid: "{{ wait.trigger.id if wait.trigger else 'cancel' }}"
+```
+
+  Insert after option `R13 unusable helper`:
+
+```yaml
+      - alias: "P1 a bare idle with no fault becomes a normal idle"
+        conditions:
+          - condition: template
+            value_template: "{{ bare and tid == 'tick' and not fault_on }}"
+        sequence:
+          - variables:
+              new: "{{ {'p': 'idle', 'k': s.k, 'k0': s.k0} }}"
+      - alias: "R5 cancel"
+        conditions:
+          - condition: template
+            value_template: "{{ tid == 'cancel' or (unwanted and s.p in ['wait', 'probe', 'dead']) }}"
+        sequence:
+          - variables:
+              new: "{{ {'p': 'idle', 'r': 'cancel', 'k': s.k, 'k0': s.k0} }}"
+              event: "{{ 'stop' if ('limit' in s.told or 'dead' in s.told) else '' }}"
+```
+
+  Replace `Step 4: off and on, step 5: watch` with this, which also adds the first `P2: a hand edit wins`, `Step 4: wanted`, the second `P2: a hand edit wins` in file order:
+
+```yaml
+  - alias: "P2: a hand edit wins"
+    if:
+      - condition: template
+        value_template: "{{ states(helper_id) != try_obj | to_json }}"
+    then:
+      - stop: "the helper was changed during the attempt"
+  - alias: "Step 4: wanted"
+    if:
+      - condition: template
+        value_template: "{{ r == '' and wanted_set and is_state(wanted_id, 'off') }}"
+    then:
+      - variables:
+          r: cancel
+  - alias: "Step 4: off and on, step 5: watch"
+    if:
+      - condition: template
+        value_template: "{{ r == '' }}"
+    then:
+      - variables:
+          t_off: "{{ now().timestamp() }}"
+      - alias: Heater off
+        action: switch.turn_off
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+      - delay:
+          seconds: "{{ gap_s }}"
+      - alias: Heater on
+        action: switch.turn_on
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+      - alias: "Step 5: watch"
+        wait_for_trigger:
+          - trigger: state
+            entity_id: !input over_current_sensor
+            from: "off"
+            to: "on"
+            id: oc
+          - trigger: state
+            entity_id: !input overheat_sensor
+            from: "off"
+            to: "on"
+            id: oh
+          - trigger: state
+            entity_id: !input heater_switch
+            from: "on"
+            to: "off"
+            id: "off"
+        timeout:
+          seconds: "{{ watch_s }}"
+        continue_on_timeout: true
+      - variables:
+          watched: "{{ wait.trigger.id if wait.trigger else '' }}"
+      - if:
+          - condition: template
+            value_template: "{{ watched == 'off' }}"
+        then:
+          - wait_for_trigger:
+              - trigger: state
+                entity_id: !input over_current_sensor
+                from: "off"
+                to: "on"
+                id: oc
+              - trigger: state
+                entity_id: !input overheat_sensor
+                from: "off"
+                to: "on"
+                id: oh
+            timeout:
+              seconds: "{{ trip_grace }}"
+            continue_on_timeout: true
+          - variables:
+              watched: "{{ wait.trigger.id if wait.trigger else 'off' }}"
+      - variables:
+          fault_oc: "{{ is_state(oc_id, 'on') }}"
+          fault_oh: "{{ oh_id != '' and is_state(oh_id, 'on') }}"
+          fault_on: "{{ fault_oc or fault_oh }}"
+          reachable: >-
+            {{ states(heater_id) not in ['unavailable', 'unknown']
+               and (node_id == '' or not is_state(node_id, 'dead')) }}
+          fresh_on: >-
+            {{ is_state(heater_id, 'on') and as_timestamp(states[heater_id].last_changed) > t_off }}
+          r: >-
+            {{ 'trip' if watched in ['oc', 'oh'] or fault_on else
+               'cancel' if watched == 'off' else
+               'dead' if not reachable else
+               'notup' if not fresh_on else 'held' }}
+  - alias: "P2: a hand edit wins"
+    if:
+      - condition: template
+        value_template: "{{ states(helper_id) != try_obj | to_json }}"
+    then:
+      - stop: "the helper was changed during the attempt"
+```
+
+  Insert after outcome option `R7 …`:
+
+```yaml
+      - alias: "R5 cancel"
+        conditions:
+          - condition: template
+            value_template: "{{ r == 'cancel' }}"
+        sequence:
+          - variables:
+              new: "{{ {'p': 'idle', 'r': 'cancel', 'k': s.k, 'k0': s.k0} }}"
+              event: "{{ 'stop' if ('limit' in s.told or 'dead' in s.told) else '' }}"
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `59 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -1455,7 +2682,7 @@ git commit -m "feat(hot-tub-recovery): cancels, wanted_entity, the hand stop hol
 
 ---
 
-### Task 8: Messages (D23, D24, D43, D53, D54; T6, T7, T38, T39, T40, T41, T42)
+### Task 8: Messages (D23, D24, D43, D53, D54, P8; T6, T7, T38, T39, T40, T41, T42, P8)
 
 **Files:**
 - Modify: `automation/hot_tub_heater_recovery.yaml`
@@ -1463,14 +2690,9 @@ git commit -m "feat(hot-tub-recovery): cancels, wanted_entity, the hand stop hol
 
 **Interfaces:**
 - Consumes: `Tell` (Task 5) and the R1 counter (Task 3).
-- Produces:
-  - event `recovered` at R10 when `'limit' in s.told or 'dead' in s.told`, and `Tell` dismisses for it;
-  - event `repeat` at R1 when `k_new == limit` (no persistent notification).
+- Produces: R10's `recovered` event (when `limit` or `dead` was told; `Tell` dismisses for it) and R1's `repeat` event at `k_new == [limit, 2] | max` (P8; no persistent notification).
 
-  Everything else these tests check may already hold. Any red test here is a finding against Tasks 5–7, fixed in
-  this task.
-
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_07_messages.py`:
 
 ```python
 """Messages: limit, dead, stop, recovered, repeat (§6.2; D23, D24, D43, D53, D54)."""
@@ -1609,17 +2831,69 @@ async def test_t42_repeat_trips(hass: HomeAssistant, puck: FakePuck, seen, clock
     await clock.advance(t0 + 86400 - clock.now())
     await trip(puck)
     assert (helper(hass)["k"], helper(hass)["k0"]) == (1, int(clock.now()))
+
+
+async def test_p8_a_limit_of_one_repeats_at_the_second_fault(hass: HomeAssistant, puck: FakePuck, seen, clock,
+                                                              recovery) -> None:
+    """P8 (review I4): repeat needs at least 2 faults, so attempt_limit 1 never says "1 faults … keeps tripping"."""
+    await recovery(attempt_limit=1)
+    await trip(puck)
+    await held_idle(hass, clock)
+    assert events(seen) == [] and helper(hass)["k"] == 1
+    await trip(puck)
+    await held_idle(hass, clock)
+    assert events(seen) == ["repeat"] and helper(hass)["k"] == 2
+    assert seen.notify[0].data["message"] == "Hot tub heater: 2 faults in the last 24 h. Something keeps tripping it."
+    await trip(puck)
+    await held_idle(hass, clock)
+    assert events(seen) == ["repeat"]
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_07_messages.py -q`. Expected: FAIL for T6, T39, T41
-  (no `recovered`) and T42 (no `repeat`). T7, T38 and T40 may already pass.
-- [ ] **Step 3: Implement `recovered` and `repeat`.**
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_07_messages.py -q`. Expected (replayed, see Provenance): `8 failed, 2 passed`. Red: `test_p8_a_limit_of_one_repeats_at_the_second_fault`, `test_t38_a_failing_notify_changes_nothing_else[test.missing]`, `test_t38_a_failing_notify_changes_nothing_else[test.raising]`, `test_t39_recovered_after_only_dead`, `test_t40_created_at_dead_and_dismissed_at_recovered`, `test_t41_message_variables`, `test_t42_repeat_trips`, `test_t6_recovered_after_the_limit`. The rest already hold (Tasks 5–7).
+- [ ] **Step 3: Add `recovered` and `repeat`.**
+
+  Replace option `R1 an episode starts` with this (the whole block, with its change):
+
+```yaml
+      - alias: "R1 an episode starts"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ s.p == 'idle' and ((tid in ['oc', 'oh'] and wanted_trig)
+                 or (tid == 'tick' and not bare and fault_on and wanted_tick)) }}
+        sequence:
+          - variables:
+              k_new: "{{ 1 if now_ts - s.k0 >= repeat_window else s.k + 1 }}"
+              k0_new: "{{ now_ts if now_ts - s.k0 >= repeat_window else s.k0 }}"
+              c_new: "{{ 'oh' if (tid == 'oh' or cause_now == 'oh') else 'oc' }}"
+          - variables:
+              new: >-
+                {{ {'p': 'wait', 'n': 0, 'due': now_ts + (cool_oh_s if c_new == 'oh' else cool_oc_s), 'c': c_new,
+                    't0': now_ts, 'tt': now_ts, 'st': 0, 'te': 0, 'r': '', 'told': [], 'k': k_new, 'k0': k0_new} }}
+              event: "{{ 'repeat' if k_new == [limit, 2] | max else '' }}"
+```
+
+  Replace option `R10 the restart held` with this (the whole block, with its change):
+
+```yaml
+      - alias: "R10 the restart held"
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ s.p == 'probe' and tid == 'tick' and now_ts >= s.due and reachable and not fault_on
+                 and is_state(heater_id, 'on') }}
+        sequence:
+          - variables:
+              new: "{{ {'p': 'idle', 'r': 'held', 'k': s.k, 'k0': s.k0} }}"
+              event: "{{ 'recovered' if ('limit' in s.told or 'dead' in s.told) else '' }}"
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `69 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
 git add automation/hot_tub_heater_recovery.yaml tests/hot_tub/test_07_messages.py
-git commit -m "feat(hot-tub-recovery): recovered and repeat messages (W-8 D23, D53, D54; T6, T7, T38–T42)"
+git commit -m "feat(hot-tub-recovery): recovered and repeat messages (W-8 D23, D53, D54, P8; T6, T7, T38–T42)"
 ```
 
 ---
@@ -1631,14 +2905,10 @@ git commit -m "feat(hot-tub-recovery): recovered and repeat messages (W-8 D23, D
 - Test: `tests/hot_tub/test_08_restart.py`
 
 **Interfaces:**
-- Consumes: `load_restore_state(hass, hass_storage, *states)` from `tests/template_helpers.py` (W-10, `4c4833b`) and
-  `reload_automation` from Task 1.
-- Produces: `Decide` rule 4 for `try` (R12):
-  - the object becomes `wait` with `r` = `stale` and `te` = now;
-  - `due` = now + `fail_delay`, with `n_fail` = `s.n` and `c_fail` = `s.c`;
-  - `limit` if `limit_now`.
+- Consumes: `load_restore_state(hass, hass_storage, *states)` from `tests/template_helpers.py` (W-10, `4c4833b`) and `reload_automation` from Task 1.
+- Produces: option R12: the `try` object past its stale guard becomes `wait` with `r` = `stale`, `te` = now, the R9 schedule for `n` = `s.n`, and `limit` if `limit_now`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_08_restart.py`:
 
 ```python
 """Restart, reload and one run at a time (§5.5; D1, D13, D17)."""
@@ -1650,7 +2920,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 
 from ..template_helpers import load_restore_state
-from .conftest import AUTOMATION, HELPER, episode, helper, reload_automation, starts, switch_ons, trip
+from .conftest import AUTOMATION, HELPER, episode, events, helper, reload_automation, set_helper, starts, switch_ons, trip
 from .fakes import OC, FakePuck
 
 
@@ -1699,14 +2969,39 @@ async def test_t24_one_run_at_a_time(hass: HomeAssistant, puck: FakePuck, seen, 
     await clock.advance(400)                                    # attempt 1 spans a tick; attempt 2 follows
     assert seen_current and max(seen_current) == 1
     assert len(switch_ons(puck)) == 2                           # both attempts ran to their switch-on
+
+
+async def test_t14_a_stale_third_attempt_sends_the_limit(hass: HomeAssistant, puck: FakePuck, seen, clock,
+                                                       recovery) -> None:
+    """R12 counts the cut-off attempt as failure n, with R9's limit (review m3)."""
+    await recovery()
+    now = int(clock.now())
+    await set_helper(hass, episode(p="try", n=3, due=now + 60, st=now - 228, r=""))
+    await clock.advance(91)                                     # the tick at due (now + 90)
+    state = helper(hass)
+    assert (state["p"], state["r"], state["n"], state["told"]) == ("wait", "stale", 3, ["limit"])
+    assert state["due"] == state["te"] + 3600 and events(seen) == ["limit"]
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_08_restart.py -q`. Expected: T14 FAIL (stuck in `try`,
-  so `until` raises). T13 and T24 may pass already; M21 and M35 are their proof in Task 11.
-- [ ] **Step 3: Implement R12.**
-- [ ] **Step 4: Run them.** `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run pytest -q` (the whole suite).
-  Expected: all pass. The count is the master count plus this branch's tests; record it in the commit message
-  body.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_08_restart.py -q`. Expected (replayed, see Provenance): `2 failed, 2 passed`. Red: `test_t14_a_reload_in_try_counts_as_stale`, `test_t14_a_stale_third_attempt_sends_the_limit`. T13 and T24 pass already; M21 and M35 are their proof in Task 11.
+- [ ] **Step 3: Add R12.**
+
+  Insert after option `R11 the node is back`:
+
+```yaml
+      - alias: "R12 the attempt was cut off"
+        conditions:
+          - condition: template
+            value_template: "{{ s.p == 'try' and tid == 'tick' and now_ts >= s.due }}"
+        sequence:
+          - variables:
+              new: >-
+                {{ dict(s, p='wait', r='stale', te=now_ts, c=c_fail, due=now_ts + fail_delay,
+                        told=s.told + (['limit'] if limit_now else [])) }}
+              event: "{{ 'limit' if limit_now else '' }}"
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `73 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -1726,7 +3021,7 @@ git commit -m "feat(hot-tub-recovery): stale guard after a reload or restart (W-
 **Interfaces:**
 - Consumes: `REPO`, `BLUEPRINT` and `blueprint()` from Task 1.
 
-- [ ] **Step 1: Write the failing tests:**
+- [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_09_docs.py`:
 
 ```python
 """The README section and the blueprint description (D55, D56)."""
@@ -1763,12 +3058,10 @@ def test_the_description_names_the_spec() -> None:
     assert "docs/superpowers/specs/2026-12-05-hot-tub-heater-recovery-design.md" in document["blueprint"]["description"]
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_09_docs.py -q`. Expected: FAIL (`IndexError`: no
-  section).
-- [ ] **Step 3: Write the section.** Use this text. The table's input names must be the blueprint's `name:` values:
-  give every input a `name:` that matches its row here.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_09_docs.py -q`. Expected (replayed, see Provenance): `4 failed`. Red: `test_readme_has_the_import_badge_and_the_helper_rule`, `test_readme_lists_every_input`, `test_readme_says_how_to_stop_an_episode`, `test_the_description_names_the_spec`. The README tests fail with `IndexError` (no section).
+- [ ] **Step 3: Write the section and the description.** Insert before `## Development` in `README.md`:
 
-````markdown
+```markdown
 ## Hot tub heater recovery (`automation/hot_tub_heater_recovery.yaml`)
 
 [![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fjmgiaever%2Fhome-assistant-blueprints%2Fblob%2Fmaster%2Fautomation%2Fhot_tub_heater_recovery.yaml)
@@ -1776,21 +3069,22 @@ def test_the_description_names_the_spec() -> None:
 Brings a heater back after its Z-Wave relay trips on over-current or overheat (built for a Shelly Wave 1PM Mini).
 Home Assistant 2026.10 or newer.
 
-- **His manual sequence, by itself.** After a cool-off (60 s for over-current, 10 min for overheat), it reboots the
+- **The manual sequence, by itself.** After a cool-off (60 s for over-current, 10 min for overheat), it reboots the
   device, presses its "Idle … status" buttons, waits 35 s to see whether the device reports the fault again, then
   switches the heater off and on and watches it for 60 s.
 - **Back-off.** One quick retry after a minute, then every 10 minutes. After 3 failed restarts it sends one message
   and keeps trying every 60 minutes until a restart holds for an hour. Then it sends one more message.
 - **Never on by itself.** It recovers only a heater that was on when it tripped. Switching the heater off ends the
-  episode.
+  episode, with two exceptions: without *Wanted*, an off in the first ~45 s of an attempt is followed by the
+  attempt's own off and on; and a device that does not answer cannot report the off. See "Stopping an episode".
 - **A dead Z-Wave node** gets no commands. You get one message, and recovery resumes when the node answers again.
 - **Restart-proof.** The episode lives in a helper, so an HA restart or an automation reload picks it up again.
 
 ### Before you create the automation
 
-Create a **Text** helper (Settings → Devices & services → Helpers) with **max length 255**, mode text, and no
-initial value. One helper per heater. If the helper is shorter, the automation does nothing and shows a notification
-saying so.
+Create a **Text** helper (Settings → Devices & services → Helpers) with **max length 255**, mode text and
+no initial value. One helper per heater. If the helper is shorter, the automation does nothing and shows a
+notification saying so.
 
 ### Stopping an episode
 
@@ -1816,7 +3110,7 @@ on when you turn the automation on again. If *Wanted* is set, turning it off als
 | Hold window | 60 min | how long a restart must hold before the episode ends |
 | Quick retry | 1 min | after the first failure |
 | Back-off | 10 min | after later failures |
-| Attempt limit | 3 | the message after this many failures; also 3 episodes in 24 h send one "keeps tripping" message |
+| Attempt limit | 3 | the message after this many failures; also this many episodes in 24 h (at least 2) send one "keeps tripping" message |
 | Slow retry | 60 min | after the limit |
 | Messages | none | actions run for each message, with `recovery_event`, `recovery_title`, `recovery_message`, `attempts`, `cause` and `heater` |
 
@@ -1824,12 +3118,18 @@ Every attempt's outcome is kept in the helper's history (`r`: `held`, `trip`, `f
 `cancel`).
 
 Design and decisions: `docs/superpowers/specs/2026-12-05-hot-tub-heater-recovery-design.md`.
-````
+```
 
-  Add to `## Development` the line `uv run python scripts/mutation_check_hot_tub.py` (Task 11 creates it). Extend
-  the blueprint `description:` with one paragraph that ends "Design and decisions:
-  docs/superpowers/specs/2026-12-05-hot-tub-heater-recovery-design.md in github.com/jmgiaever/home-assistant-blueprints."
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected: all pass.
+  In `## Development`, after `uv run python scripts/mutation_check_templates.py`, add the line
+  `uv run python scripts/mutation_check_hot_tub.py` (Task 11 creates it). In the blueprint's `description:`, after
+  the paragraph that ends `set the helper to {"p":"idle"}.`, add:
+
+```yaml
+    Design and decisions: docs/superpowers/specs/2026-12-05-hot-tub-heater-recovery-design.md
+    in github.com/jmgiaever/home-assistant-blueprints.
+```
+
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `77 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -1846,24 +3146,23 @@ git commit -m "docs(hot-tub-recovery): README section and blueprint description 
 - Modify: `tests/test_32_mutation_check.py`, appending the hot-tub checks
 
 **Interfaces:**
-- Consumes from `scripts/mutation_check.py`: `run_tests(repo_copy, killers) -> (rc, output)` and
-  `judge(name, killers, rc, output) -> (verdict, kill)`. Only a FAILED named test is a kill.
-- Produces, in `scripts/mutation_check_hot_tub.py`:
-  - `MUTATIONS: list[tuple[str, Anchor, Anchor, tuple[str, ...]]]`. The name starts with its id (`M1`…`M66`, `P1`,
-    `P2`). The anchor and replacement are strings, or tuples applied at once.
-  - `problems_in_list(text: str) -> list[str]`.
-  - `main() -> int` with `--only NAME` (repeatable).
+- Consumes from `scripts/mutation_check.py`: `run_tests(repo_copy, killers) -> (rc, output)`,
+  `judge(name, killers, rc, output) -> (verdict, kill)` and `baseline(copy, killers, what) -> bool`. Only a FAILED
+  named test is a kill.
+- Produces, in `scripts/mutation_check_hot_tub.py`: `MUTATIONS` (70 rows: M1–M64, M66, M67, M68, P1, P2, P8),
+  `pairs_of`, `mutate`, `problems_in_list(text) -> list[str]` (an anchor not found; a mutant equal to the
+  blueprint) and `main()` with `--only NAME` (repeatable).
 
 - [ ] **Step 1: Write the failing tests.** Append to `tests/test_32_mutation_check.py`:
 
 ```python
-# ---- the hot tub recovery battery (W-8, spec §8, D56) ----
+# ---- the hot tub recovery battery (W-8, spec §8, D56; plan calls P1, P2, P8; plan review m3) ----
 _hot_spec = importlib.util.spec_from_file_location("mutation_check_hot_tub",
                                                    REPO / "scripts" / "mutation_check_hot_tub.py")
 hot = importlib.util.module_from_spec(_hot_spec)
 _hot_spec.loader.exec_module(hot)
 
-HOT_IDS = {f"M{i}" for i in range(1, 65)} | {"M66", "P1", "P2"}
+HOT_IDS = {f"M{i}" for i in range(1, 65)} | {"M66", "M67", "M68", "P1", "P2", "P8"}
 
 
 def test_hot_tub_battery_has_every_spec_mutation_once() -> None:
@@ -1884,26 +3183,21 @@ def test_hot_tub_killers_are_named_tests_in_tests_hot_tub() -> None:
             assert f"def {test.split('[')[0]}(" in (REPO / path).read_text(), (name, killer)
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/test_32_mutation_check.py -q`. Expected: FAIL (`FileNotFoundError`:
-  there is no `scripts/mutation_check_hot_tub.py`).
-- [ ] **Step 3: Write the runner.** The module shell is below. Its `MUTATIONS` list has one entry per row of the
-  table after it.
-  - Each anchor is the **exact text of the built blueprint** at the place the row names. Pick a slice unique enough
-    that the replacement changes only what the row says.
-  - Where the row's change is in a template that "The blueprint's shape" gives verbatim, use that text.
-  - `problems_in_list` reports:
-    - an anchor that is not found;
-    - a replacement equal to its anchor;
-    - the replacement already present in the original. That is a no-op, because the "mutant" is the original.
+- [ ] **Step 2: Run them.** `uv run pytest tests/test_32_mutation_check.py -q`. Expected: the module fails to import
+  (`FileNotFoundError`: there is no `scripts/mutation_check_hot_tub.py`).
+- [ ] **Step 3: Write the runner.** Every anchor is the exact text of the blueprint as Tasks 1–10 leave it. An
+  anchor that occurs twice (the `Write`/`Tell` copies, the fault reads, `reachable`, the schedule templates) is
+  replaced in both places, on purpose.
 
 ```python
 #!/usr/bin/env python3
-"""Mutation check for automation/hot_tub_heater_recovery.yaml (W-8 spec §8, D56; plan calls P1, P2).
+"""Mutation check for automation/hot_tub_heater_recovery.yaml (W-8 spec §8, D56; plan calls P1, P2, P8; review m3).
 
-Each mutation is (name, anchor, replacement, killers). The name starts with its id (M1…M66, P1, P2). anchor and
+Each mutation is (name, anchor, replacement, killers). The name starts with its id (M1…M68, P1, P2, P8). anchor and
 replacement are strings, or tuples of the same length applied at once. Every occurrence of an anchor is replaced: the
-Write and Tell blocks appear twice, and a mutation must reach both. Only the named killers run, and only a FAILED
-named test is a kill (scripts/mutation_check.judge). The named killers must first be green on the real blueprint.
+Write and Tell blocks, the fault reads and the schedule templates appear twice, and a mutation must reach both. Only
+the named killers run, and only a FAILED named test is a kill (scripts/mutation_check.judge). The named killers must
+first be green on the real blueprint.
 """
 
 from __future__ import annotations
@@ -1923,15 +3217,321 @@ _spec.loader.exec_module(mc)
 
 Anchor = str | tuple[str, ...]
 T = "tests/hot_tub/"
+HARNESS, HELPER, START, ATTEMPT, SCHEDULE = (T + "test_00_harness.py::", T + "test_01_helper.py::",
+                                             T + "test_02_start.py::", T + "test_03_attempt.py::",
+                                             T + "test_04_schedule.py::")
+DEAD, CANCEL, MESSAGES, RESTART = (T + "test_05_dead.py::", T + "test_06_cancel.py::", T + "test_07_messages.py::",
+                                   T + "test_08_restart.py::")
+
+STEP_1 = '''  - alias: "Step 1: reboot"
+    if:
+      - condition: template
+        value_template: "{{ reboot_id != '' }}"
+    then:
+      - action: switch.turn_off
+        target:
+          entity_id: "{{ reboot_id }}"
+        continue_on_error: true
+      - action: switch.turn_on
+        target:
+          entity_id: "{{ reboot_id }}"
+        continue_on_error: true
+      - delay:
+          seconds: "{{ settle_s }}"
+'''
+STEP_2 = '''  - alias: "Step 2: clear"
+    if:
+      - condition: template
+        value_template: "{{ clear_ids | length > 0 }}"
+    then:
+      - action: button.press
+        target:
+          entity_id: "{{ clear_ids }}"
+        continue_on_error: true
+'''
+HEATER_OFF = '''      - alias: Heater off
+        action: switch.turn_off
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+'''
+HEATER_ON = '''      - alias: Heater on
+        action: switch.turn_on
+        target:
+          entity_id: "{{ heater_id }}"
+        continue_on_error: true
+'''
+REBOOT_OFF = '''      - action: switch.turn_off
+        target:
+          entity_id: "{{ reboot_id }}"
+        continue_on_error: true
+'''
+NOTIFY = '''      - sequence: !input notify_actions
+        continue_on_error: true
+'''
+NOTE_CHOICE = '''      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ event in ['limit', 'dead'] }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: "{{ note_id }}"
+                  title: "{{ recovery_title }}"
+                  message: "{{ recovery_message }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ event in ['recovered', 'stop'] }}"
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: "{{ note_id }}"
+'''
+RECOVERED = "'recovered' if ('limit' in s.told or 'dead' in s.told) else ''"
+LIMIT_NOW = "\"{{ n_fail >= limit and 'limit' not in s.told }}\""
+R10_TAIL = '''now_ts >= s.due and reachable and not fault_on
+                 and is_state(heater_id, 'on') }}'''
+UNWANTED = "(unwanted and s.p in ['wait', 'probe', 'dead'])"
+USABLE = '''{{ parsed is mapping and parsed.get('p') in ['idle', 'wait', 'try', 'probe', 'dead']
+           and (parsed.get('p') in ['idle', 'dead'] or parsed.get('due') is number) }}'''
+R12_TELL = '''{{ dict(s, p='wait', r='stale', te=now_ts, c=c_fail, due=now_ts + fail_delay,
+                        told=s.told + (['limit'] if limit_now else [])) }}
+              event: "{{ 'limit' if limit_now else '' }}"'''
 
 MUTATIONS: list[tuple[str, Anchor, Anchor, tuple[str, ...]]] = [
+    ("M1 the reboot step never runs",
+     "value_template: \"{{ reboot_id != '' }}\"", "value_template: \"{{ false }}\"",
+     (ATTEMPT + "test_t1_happy_path_over_current",)),
+    ("M2 the clear runs before the reboot",
+     (STEP_1, STEP_2), (STEP_2, STEP_1),
+     (ATTEMPT + "test_t1_happy_path_over_current",)),
+    ("M3 R1 has no cool-off",
+     "'due': now_ts + (cool_oh_s if c_new == 'oh' else cool_oc_s)", "'due': now_ts",
+     (ATTEMPT + "test_t1_happy_path_over_current",)),
+    ("M4 the heater is only switched on (no off)",
+     HEATER_OFF, "",
+     (ATTEMPT + "test_t1_happy_path_over_current",)),
+    ("M5 R1's trigger path ignores wanted",
+     "(tid in ['oc', 'oh'] and wanted_trig)", "(tid in ['oc', 'oh'] and true)",
+     (START + "test_t2_a_heater_off_at_the_trip_is_never_switched",)),
     ("M6 the first failure uses backoff",
      "(quick_s if n_fail == 1 else backoff_s)", "(backoff_s if n_fail == 1 else backoff_s)",
-     (T + "test_04_schedule.py::test_t3_one_retrip_retries_after_quick_retry",)),
+     (SCHEDULE + "test_t3_one_retrip_retries_after_quick_retry",)),
     ("M7 every failure uses quick_retry",
      "(quick_s if n_fail == 1 else backoff_s)", "(quick_s if n_fail == 1 else quick_s)",
-     (T + "test_04_schedule.py::test_t4_two_failures_back_off_10_min",)),
-    # … one entry per row of the table below …
+     (SCHEDULE + "test_t4_two_failures_back_off_10_min",)),
+    ("M8 the limit message at every failure from the limit on",
+     LIMIT_NOW, "\"{{ n_fail >= limit }}\"",
+     (SCHEDULE + "test_t5_one_limit_message_then_hourly",)),
+    ("M9 the limit is off by one",
+     ("slow_s if n_fail >= limit", LIMIT_NOW),
+     ("slow_s if n_fail > limit", "\"{{ n_fail > limit and 'limit' not in s.told }}\""),
+     (SCHEDULE + "test_t5_one_limit_message_then_hourly",)),
+    ("M10 slow_retry is not applied",
+     "slow_s if n_fail >= limit", "backoff_s if n_fail >= limit",
+     (SCHEDULE + "test_t5_one_limit_message_then_hourly",)),
+    ("M11 no recovered message",
+     RECOVERED, "''",
+     (MESSAGES + "test_t6_recovered_after_the_limit",)),
+    ("M12 the recovered message at the watch end instead of after the probe",
+     ("due=s.st + hold_s) }}\"\n              event: \"\"", RECOVERED),
+     ("due=s.st + hold_s) }}\"\n              event: \"{{ " + RECOVERED + " }}\"", "''"),
+     (MESSAGES + "test_t6_recovered_after_the_limit",)),
+    ("M13 the recovered message without a prior limit or dead",
+     RECOVERED, "'recovered'",
+     (MESSAGES + "test_t7_a_silent_recovery",)),
+    ("M14 an overheat uses the over-current cool-off",
+     "(cool_oh_s if c_new == 'oh' else cool_oc_s)", "(cool_oc_s if c_new == 'oh' else cool_oc_s)",
+     (ATTEMPT + "test_t8_an_overheat_waits_10_min",)),
+    ("M15 no step-3 fault check",
+     "r: \"{{ 'fault' if fault_on else '' }}\"", "r: \"{{ '' }}\"",
+     (ATTEMPT + "test_t9_a_fault_still_on_after_the_reboot_blocks_the_switch_on",)),
+    ("M16 success at the watch end (no probe)",
+     "new: \"{{ dict(s, p='probe', r='held', te=now_ts, due=s.st + hold_s) }}\"",
+     "new: \"{{ {'p': 'idle', 'r': 'held', 'k': s.k, 'k0': s.k0} }}\"",
+     (SCHEDULE + "test_t10_a_trip_in_the_probe_is_a_failure",)),
+    ("M17 the attempt runs while the node is unreachable",
+     "now_ts >= s.due and reachable\n                 and (not wanted_set or wanted_tick)",
+     "now_ts >= s.due\n                 and (not wanted_set or wanted_tick)",
+     (DEAD + "test_t11_a_dead_node_at_the_due_time",)),
+    ("M18 the dead message at every tick",
+     ("\"{{ s.p == 'wait' and tid == 'tick' and now_ts >= s.due and not reachable }}\"",
+      "event: \"{{ '' if 'dead' in s.told else 'dead' }}\""),
+     ("\"{{ s.p in ['wait', 'dead'] and tid == 'tick' and now_ts >= s.due and not reachable }}\"",
+      "event: \"{{ 'dead' }}\""),
+     (DEAD + "test_t11_a_dead_node_at_the_due_time",)),
+    ("M19 R11 resets n",
+     "new: \"{{ dict(s, p='wait', due=now_ts) }}\"", "new: \"{{ dict(s, p='wait', due=now_ts, n=0) }}\"",
+     (DEAD + "test_t11_a_dead_node_at_the_due_time",)),
+    ("M20 reachability ignores an unavailable switch",
+     "states(heater_id) not in ['unavailable', 'unknown']", "true",
+     (DEAD + "test_t12_an_unavailable_switch_is_unreachable",)),
+    ("M21 a start trigger resets the episode",
+     ("  - trigger: time_pattern\n", "{{ parsed is mapping and parsed.get('p') in"),
+     ("  - trigger: homeassistant\n    event: start\n    id: start\n  - trigger: time_pattern\n",
+      "{{ trigger.id != 'start' and parsed is mapping and parsed.get('p') in"),
+     (RESTART + "test_t13_a_restart_in_wait_resumes",)),
+    ("M22 R12 removed (stuck in try)",
+     "\"{{ s.p == 'try' and tid == 'tick' and now_ts >= s.due }}\"", "\"{{ false }}\"",
+     (RESTART + "test_t14_a_reload_in_try_counts_as_stale",)),
+    ("M23 rule 2's cancel does nothing",
+     "tid == 'cancel' or (unwanted", "false or (unwanted",
+     (CANCEL + "test_t15_a_manual_off_in_wait_cancels_silently",)),
+    ("M24 the stop message although nothing was told",
+     "'stop' if ('limit' in s.told or 'dead' in s.told) else ''", "'stop'",
+     (CANCEL + "test_t15_a_manual_off_in_wait_cancels_silently",)),
+    ("M25 no trip grace on R1's trigger path",
+     "(is_state(heater_id, 'on') or (is_state(heater_id, 'off')\n"
+     "            and now_ts - as_timestamp(states[heater_id].last_changed) <= trip_grace))",
+     "is_state(heater_id, 'on')",
+     (START + "test_t16_an_off_2_s_before_the_trip_still_starts_the_episode",)),
+    ("M26 no own-off grace in rule 2",
+     "own_off: \"{{ now_ts - s.tt <= trip_grace or now_ts - s.te <= trip_grace }}\"", "own_off: \"{{ false }}\"",
+     (CANCEL + "test_t16_the_devices_off_3_s_after_the_trip_does_not_cancel",)),
+    ("M27 wanted_entity is ignored",
+     "wanted_set: \"{{ wanted_id != '' }}\"", "wanted_set: \"{{ false }}\"",
+     (CANCEL + "test_t17_wanted_off_means_no_episode",)),
+    ("M28 step 4 does not re-check wanted",
+     "value_template: \"{{ r == '' and wanted_set and is_state(wanted_id, 'off') }}\"",
+     "value_template: \"{{ false }}\"",
+     (CANCEL + "test_t17_wanted_off_during_steps_1_to_3_blocks_the_switch_on",)),
+    ("M29 the tick does not start episodes",
+     "or (tid == 'tick' and not bare and fault_on and wanted_tick))", "or false)",
+     (START + "test_t18_a_missed_trip_starts_on_the_tick",)),
+    ("M30 no fallback for an unusable helper",
+     "{% set d = parsed if usable else {'p': 'idle'} %}", "{% set d = parsed %}",
+     (HELPER + "test_t19_an_unusable_helper_is_idle_with_one_warning",)),
+    ("M31 the heater's turn_on without continue_on_error",
+     HEATER_ON, HEATER_ON.replace("        continue_on_error: true\n", ""),
+     (ATTEMPT + "test_t20_a_raising_turn_on_is_notup",)),
+    ("M32 the reboot is only a turn_on",
+     REBOOT_OFF, "",
+     (ATTEMPT + "test_t21_a_reboot_switch_already_on_is_written_off_then_on",)),
+    ("M33 an empty overheat input is not normalised",
+     "oh_id: \"{{ oh_in if oh_in is string else '' }}\"", "oh_id: \"{{ oh_in }}\"",
+     (HARNESS + "test_t22_loads_without_optional_inputs",)),
+    ("M34 R9 ignores the cause",
+     "if c_fail == 'oh' else base", "if false else base",
+     (SCHEDULE + "test_t23_an_overheat_failure_waits_10_min",)),
+    ("M35 mode queued",
+     "mode: single\n", "mode: queued\n",
+     (RESTART + "test_t24_one_run_at_a_time",)),
+    ("M36 over-current wins",
+     "cause_now: \"{{ 'oh' if fault_oh else 'oc' }}\"", "cause_now: \"{{ 'oc' if fault_oc else 'oh' }}\"",
+     (START + "test_t25_overheat_wins_when_both_read_on",)),
+    ("M37 a default changed (watch 60 → 30)",
+     "          name: Watch\n          default: 60\n", "          name: Watch\n          default: 30\n",
+     (HARNESS + "test_t26_defaults_are_his_numbers",)),
+    ("M38 a short hold window (60 → 5 min)",
+     "          name: Hold window\n          default: 60\n", "          name: Hold window\n          default: 5\n",
+     (SCHEDULE + "test_t10b_a_recover_trip_cycle_reaches_the_limit",)),
+    ("M39 success judged by the fault sensors only",
+     "{{ is_state(heater_id, 'on') and as_timestamp(states[heater_id].last_changed) > t_off }}", "{{ true }}",
+     (ATTEMPT + "test_t20_a_raising_turn_on_is_notup",)),
+    ("M40 the heater trigger without from: on",
+     "    entity_id: !input heater_switch\n    from: \"on\"\n    to: \"off\"\n",
+     "    entity_id: !input heater_switch\n    to: \"off\"\n",
+     (DEAD + "test_t27_the_node_back_after_a_power_cut",)),
+    ("M41 the over-current trigger without from: off",
+     "  - trigger: state\n    entity_id: !input over_current_sensor\n    from: \"off\"\n",
+     "  - trigger: state\n    entity_id: !input over_current_sensor\n",
+     (DEAD + "test_t27_the_node_back_after_a_power_cut",)),
+    ("M42 R5b missing",
+     "\"{{ tid in ['oc', 'oh'] and s.p in ['wait', 'dead'] }}\"", "\"{{ false }}\"",
+     (START + "test_t28_trips_during_wait",)),
+    ("M43 the own-off grace measured from t0",
+     "now_ts - s.tt <= trip_grace", "now_ts - s.t0 <= trip_grace",
+     (CANCEL + "test_t28_the_devices_off_after_a_trip_in_the_probe_does_not_cancel",)),
+    ("M44 R10 without the fault check",
+     R10_TAIL, R10_TAIL.replace(" and not fault_on", ""),
+     (SCHEDULE + "test_t29_a_fault_back_at_the_end_of_the_hold_is_a_failure",)),
+    ("M45 the watch's time-out judged on the switch state alone",
+     "'dead' if not reachable else\n               'notup' if not fresh_on else 'held' }}",
+     "'held' if is_state(heater_id, 'on') else 'notup' }}",
+     (DEAD + "test_t30_the_node_dies_at_the_first_command",)),
+    ("M46 R10 without the reachability and switch checks",
+     R10_TAIL, "now_ts >= s.due and not fault_on }}",
+     (DEAD + "test_t31_the_node_dies_in_the_probe",)),
+    ("M47 the watch ignores the switch",
+     "          - trigger: state\n            entity_id: !input heater_switch\n            from: \"on\"\n"
+     "            to: \"off\"\n            id: \"off\"\n", "",
+     (CANCEL + "test_t32_a_manual_off_in_the_watch_cancels",)),
+    ("M48 R5 by the unwanted trigger only",
+     UNWANTED, "(tid == 'unwanted' and s.p in ['wait', 'probe', 'dead'])",
+     (CANCEL + "test_t33_wanted_off_in_the_watch_cancels_at_the_next_tick",)),
+    ("M49 the trip grace on the tick path",
+     "fault_on and wanted_tick))", "fault_on and wanted_trig))",
+     (START + "test_t34_no_grace_on_the_tick_path",)),
+    ("M50 the helper guard removed",
+     "{{ not (states(helper_id) != 'unavailable' and (state_attr(helper_id, 'max') | int(0)) >= 255) }}",
+     "{{ false }}",
+     (HELPER + "test_t35_a_short_helper_touches_nothing", HELPER + "test_t36_a_missing_helper_touches_nothing")),
+    ("M51 notify_actions before the helper write",
+     ("  - alias: Write\n", NOTIFY),
+     ("  - if:\n      - condition: template\n        value_template: \"{{ event != '' }}\"\n    then:\n"
+      "      - sequence: !input notify_actions\n        continue_on_error: true\n  - alias: Write\n", ""),
+     (MESSAGES + "test_t38_a_failing_notify_changes_nothing_else",)),
+    ("M52 the guard logs a warning at every run",
+     "      - stop: \"the helper is missing or shorter than 255\"\n",
+     "      - action: system_log.write\n        data:\n          level: warning\n          message: no helper\n"
+     "      - stop: \"the helper is missing or shorter than 255\"\n",
+     (HELPER + "test_t36_a_missing_helper_touches_nothing",)),
+    ("M53 the latch check 2 s after the clear",
+     "latch_check: 35\n", "latch_check: 2\n",
+     (ATTEMPT + "test_t37_the_latch_check_waits_for_the_devices_repeat",)),
+    ("M54 wanted off cancels only from wait",
+     UNWANTED, "(unwanted and s.p in ['wait'])",
+     (CANCEL + "test_t33_wanted_off_in_probe_and_in_dead_cancels",)),
+    ("M55 recovered requires limit",
+     RECOVERED, "'recovered' if 'limit' in s.told else ''",
+     (MESSAGES + "test_t39_recovered_after_only_dead",)),
+    ("M56 the persistent notification is never created",
+     "\"{{ event in ['limit', 'dead'] }}\"", "\"{{ false }}\"",
+     (MESSAGES + "test_t40_created_at_the_limit_and_dismissed_at_stop",)),
+    ("M57 no repeat counter",
+     "k_new: \"{{ 1 if now_ts - s.k0 >= repeat_window else s.k + 1 }}\"", "k_new: \"{{ 1 }}\"",
+     (MESSAGES + "test_t42_repeat_trips",)),
+    ("M58 attempts is n - 1",
+     "attempts: \"{{ (new if 'n' in new else s).n }}\"", "attempts: \"{{ (new if 'n' in new else s).n - 1 }}\"",
+     (MESSAGES + "test_t41_message_variables",)),
+    ("M59 no te grace",
+     " or now_ts - s.te <= trip_grace", "",
+     (CANCEL + "test_t44_the_reboots_late_off_does_not_cancel",)),
+    ("M60 rule 2 cancels without waiting for a fault",
+     "        timeout:\n          seconds: \"{{ trip_grace }}\"\n", "        timeout:\n          seconds: 0\n",
+     (CANCEL + "test_t43_an_off_4_s_before_an_overheat_does_not_cancel",)),
+    ("M61 only parse errors fall back",
+     USABLE, "{{ parsed is mapping }}",
+     (HELPER + "test_t19_an_unusable_helper_is_idle_with_one_warning",)),
+    ("M62 an optional entity defaults to an empty string",
+     "          name: Overheat sensor\n          default: []\n", "          name: Overheat sensor\n          default: \"\"\n",
+     (HARNESS + "test_t22_loads_without_optional_inputs",)),
+    ("M63 no dismiss at stop",
+     "\"{{ event in ['recovered', 'stop'] }}\"", "\"{{ event in ['recovered'] }}\"",
+     (MESSAGES + "test_t40_created_at_the_limit_and_dismissed_at_stop",)),
+    ("M64 a repeat message at every episode past the threshold",
+     "k_new == [limit, 2] | max", "k_new >= [limit, 2] | max",
+     (MESSAGES + "test_t42_repeat_trips",)),
+    ("M66 the persistent notification after notify_actions",
+     (NOTE_CHOICE, NOTIFY), (NOTIFY, NOTE_CHOICE),
+     (MESSAGES + "test_t38_a_failing_notify_changes_nothing_else",)),
+    ("M67 R10u never sends the dead message (review m3)",
+     "event: \"{{ 'dead' if ('limit' in s.told and 'dead' not in s.told) else '' }}\"", "event: \"{{ '' }}\"",
+     (DEAD + "test_t31_the_hold_ends_while_dead_after_the_limit",)),
+    ("M68 R12 never sends the limit message (review m3)",
+     R12_TELL, R12_TELL.replace("(['limit'] if limit_now else [])", "[]").replace(
+         "\"{{ 'limit' if limit_now else '' }}\"", "\"\""),
+     (RESTART + "test_t14_a_stale_third_attempt_sends_the_limit",)),
+    ("P1 a bare idle is a normal idle",
+     "bare: \"{{ usable and parsed.get('k') is none and s.p == 'idle' }}\"", "bare: \"{{ false }}\"",
+     (CANCEL + "test_rf1_a_hand_stop_while_dead_holds",)),
+    ("P2 an attempt overwrites a hand edit",
+     "value_template: \"{{ states(helper_id) != try_obj | to_json }}\"", "value_template: \"{{ false }}\"",
+     (CANCEL + "test_rf2_a_hand_stop_during_an_attempt_wins",)),
+    ("P8 repeat at the limit even when the limit is 1",
+     "k_new == [limit, 2] | max", "k_new == limit",
+     (SCHEDULE + "test_rf3_a_limit_of_one_messages_at_the_first_failure",
+      MESSAGES + "test_p8_a_limit_of_one_repeats_at_the_second_fault")),
 ]
 
 
@@ -1952,6 +3552,7 @@ def mutate(text: str, pairs: tuple[tuple[str, str], ...]) -> str:
 
 
 def problems_in_list(text: str) -> list[str]:
+    """An anchor that is not in the blueprint (the list drifted), or a mutant equal to the blueprint (a no-op)."""
     problems = []
     for name, anchor, replacement, _ in MUTATIONS:
         pairs = pairs_of(anchor, replacement)
@@ -2004,90 +3605,94 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-  The mutations and their killers. Each killer is `tests/hot_tub/<file>::<test>`, and the file is the one the test
-  sits in above:
+  The rows, for review (the same list as `MUTATIONS`; killers are in `tests/hot_tub/`):
 
   | Id | The change | Killer (test) |
   |---|---|---|
-  | M1 | the reboot step's `if:` is false | `test_t1_happy_path_over_current` |
-  | M2 | the clear (step 2) moves before the reboot (step 1) | `test_t1_happy_path_over_current` |
-  | M3 | R1's `due` is `now_ts` (no cool-off) | `test_t1_happy_path_over_current` |
-  | M4 | the heater `switch.turn_off` of step 4 is removed | `test_t1_happy_path_over_current` |
-  | M5 | R1's trigger-path condition `wanted_trig` → `true` | `test_t2_a_heater_off_at_the_trip_is_never_switched` |
-  | M6, M7 | as in the shell above | T3, T4 |
-  | M8 | `limit_now` without `and 'limit' not in s.told` | `test_t5_one_limit_message_then_hourly` |
-  | M9 | `n_fail >= limit` → `n_fail > limit` (in `fail_delay` and `limit_now`, as a tuple) | `test_t5_one_limit_message_then_hourly` |
-  | M10 | `slow_s if n_fail >= limit` → `backoff_s if n_fail >= limit` | `test_t5_one_limit_message_then_hourly` |
-  | M11 | the `recovered` event is never set | `test_t6_recovered_after_the_limit` |
-  | M12 | R7 sets event `recovered` when told (and R10 does not) | `test_t6_recovered_after_the_limit` |
-  | M13 | the `recovered` event without its told condition | `test_t7_a_silent_recovery` |
-  | M14 | R1's overheat cool-off `cool_oh_s` → `cool_oc_s` | `test_t8_an_overheat_waits_10_min` |
-  | M15 | step 3's fault check is false | `test_t9_a_fault_still_on_after_the_reboot_blocks_the_switch_on` |
-  | M16 | R7 writes the R10 idle instead of `probe` | `test_t10_a_trip_in_the_probe_is_a_failure` |
-  | M17 | R3 runs without `reachable` | `test_t11_a_dead_node_at_the_due_time` |
-  | M18 | `dead` and unreachable at a tick sets event `dead` | `test_t11_a_dead_node_at_the_due_time` |
-  | M19 | R11 sets `n` to 0 | `test_t11_a_dead_node_at_the_due_time` |
-  | M20 | `reachable` without the switch-state clause | `test_t12_an_unavailable_switch_is_unreachable` |
-  | M21 | a `homeassistant` `start` trigger (id `start`) is added, and `usable` is false for it (tuple) | `test_t13_a_restart_in_wait_resumes` |
-  | M22 | R12's branch is removed | `test_t14_a_reload_in_try_counts_as_stale` |
+  | M1 | the reboot step never runs | `test_t1_happy_path_over_current` |
+  | M2 | the clear runs before the reboot | `test_t1_happy_path_over_current` |
+  | M3 | R1 has no cool-off | `test_t1_happy_path_over_current` |
+  | M4 | the heater is only switched on (no off) | `test_t1_happy_path_over_current` |
+  | M5 | R1's trigger path ignores wanted | `test_t2_a_heater_off_at_the_trip_is_never_switched` |
+  | M6 | the first failure uses backoff | `test_t3_one_retrip_retries_after_quick_retry` |
+  | M7 | every failure uses quick_retry | `test_t4_two_failures_back_off_10_min` |
+  | M8 | the limit message at every failure from the limit on | `test_t5_one_limit_message_then_hourly` |
+  | M9 | the limit is off by one | `test_t5_one_limit_message_then_hourly` |
+  | M10 | slow_retry is not applied | `test_t5_one_limit_message_then_hourly` |
+  | M11 | no recovered message | `test_t6_recovered_after_the_limit` |
+  | M12 | the recovered message at the watch end instead of after the probe | `test_t6_recovered_after_the_limit` |
+  | M13 | the recovered message without a prior limit or dead | `test_t7_a_silent_recovery` |
+  | M14 | an overheat uses the over-current cool-off | `test_t8_an_overheat_waits_10_min` |
+  | M15 | no step-3 fault check | `test_t9_a_fault_still_on_after_the_reboot_blocks_the_switch_on` |
+  | M16 | success at the watch end (no probe) | `test_t10_a_trip_in_the_probe_is_a_failure` |
+  | M17 | the attempt runs while the node is unreachable | `test_t11_a_dead_node_at_the_due_time` |
+  | M18 | the dead message at every tick | `test_t11_a_dead_node_at_the_due_time` |
+  | M19 | R11 resets n | `test_t11_a_dead_node_at_the_due_time` |
+  | M20 | reachability ignores an unavailable switch | `test_t12_an_unavailable_switch_is_unreachable` |
+  | M21 | a start trigger resets the episode | `test_t13_a_restart_in_wait_resumes` |
+  | M22 | R12 removed (stuck in try) | `test_t14_a_reload_in_try_counts_as_stale` |
   | M23 | rule 2's cancel does nothing | `test_t15_a_manual_off_in_wait_cancels_silently` |
-  | M24 | `stop` without its told condition | `test_t15_a_manual_off_in_wait_cancels_silently` |
-  | M25 | `wanted_trig` without the `off`-within-grace clause | `test_t16_an_off_2_s_before_the_trip_still_starts_the_episode` |
-  | M26 | `own_off` → `false` | `test_t16_the_devices_off_3_s_after_the_trip_does_not_cancel` |
-  | M27 | `wanted_set` → `false` | `test_t17_wanted_off_means_no_episode` |
-  | M28 | step 4's `wanted` check is removed | `test_t17_wanted_off_during_steps_1_to_3_blocks_the_switch_on` |
-  | M29 | rule 4's idle R1 branch is removed | `test_t18_a_missed_trip_starts_on_the_tick` |
-  | M30 | `s` uses `parsed` without the `usable` fallback | `test_t19_an_unusable_helper_is_idle_with_one_warning` |
-  | M61 | `usable` is only `parsed is mapping` | `test_t19_an_unusable_helper_is_idle_with_one_warning` |
-  | M31 | the heater `turn_on` loses `continue_on_error` | `test_t20_a_raising_turn_on_is_notup` |
-  | M39 | `fresh_on` → `true` | `test_t20_a_raising_turn_on_is_notup` |
-  | M32 | the reboot `switch.turn_off` is removed | `test_t21_a_reboot_switch_already_on_is_written_off_then_on` |
-  | M33 | `oh_id` without normalisation (`"{{ oh_in }}"`) | `test_t22_loads_without_optional_inputs` |
-  | M62 | `overheat_sensor`'s default `[]` → `""` | `test_t22_loads_without_optional_inputs` |
-  | M34 | `fail_delay`'s `if c_fail == 'oh'` → `if false` | `test_t23_an_overheat_failure_waits_10_min` |
-  | M35 | `mode: single` → `mode: queued` | `test_t24_one_run_at_a_time` |
-  | M36 | `cause_now` → `'oc' if fault_oc else 'oh'` | `test_t25_overheat_wins_when_both_read_on` |
-  | M37 | the `watch` default 60 → 30 | `test_t26_defaults_are_his_numbers` |
-  | M38 | the `hold_window` default 60 → 5 | `test_t10b_a_recover_trip_cycle_reaches_the_limit` |
-  | M40 | the heater trigger loses `from: "on"` | `test_t27_the_node_back_after_a_power_cut` |
-  | M41 | the `oc` trigger loses `from: "off"` | `test_t27_the_node_back_after_a_power_cut` |
-  | M42 | R5b's branch is removed | `test_t28_trips_during_wait` |
-  | M43 | `own_off`'s `s.tt` → `s.t0` | `test_t28_the_devices_off_after_a_trip_in_the_probe_does_not_cancel` |
-  | M44 | R10 without `not fault_on` | `test_t29_a_fault_back_at_the_end_of_the_hold_is_a_failure` |
-  | M45 | the watch's time-out: `held` if the switch reads `on` (no freshness, no reachability) | `test_t30_the_node_dies_at_the_first_command` |
-  | M46 | R10 without `reachable` and the switch check | `test_t31_the_node_dies_in_the_probe` |
-  | M47 | the watch's heater `off` trigger is removed | `test_t32_a_manual_off_in_the_watch_cancels` |
-  | M48 | rule 1 only on trigger `unwanted` | `test_t33_wanted_off_in_the_watch_cancels_at_the_next_tick` |
-  | M54 | rule 1's phases `['wait', 'probe', 'dead']` → `['wait']` | `test_t33_wanted_off_in_probe_and_in_dead_cancels` |
-  | M49 | the idle tick branch uses `wanted_trig` | `test_t34_no_grace_on_the_tick_path` |
-  | M50 | `helper_ok` → `true` | `test_t35_a_short_helper_touches_nothing`, `test_t36_a_missing_helper_touches_nothing` |
-  | M52 | the guard also writes a `system_log` warning | `test_t36_a_missing_helper_touches_nothing` |
-  | M53 | `latch_check` 35 → 2 | `test_t37_the_latch_check_waits_for_the_devices_repeat` |
-  | M51 | `notify_actions` runs before `Write` (both copies) | `test_t38_a_failing_notify_changes_nothing_else` |
-  | M66 | the persistent notification moves after `notify_actions` (both copies) | `test_t38_a_failing_notify_changes_nothing_else` |
-  | M55 | `recovered` needs `limit` (the `dead` clause removed) | `test_t39_recovered_after_only_dead` |
-  | M56 | the persistent notification create is removed | `test_t40_created_at_the_limit_and_dismissed_at_stop` |
-  | M63 | the dismiss is skipped for `stop` | `test_t40_created_at_the_limit_and_dismissed_at_stop` |
-  | M58 | `attempts` is `n - 1` | `test_t41_message_variables` |
-  | M57 | `k_new` is always 1 | `test_t42_repeat_trips` |
-  | M64 | `k_new == limit` → `k_new >= limit` | `test_t42_repeat_trips` |
-  | M60 | rule 2 cancels without the grace wait | `test_t43_an_off_4_s_before_an_overheat_does_not_cancel` |
-  | M59 | `own_off` without the `s.te` clause | `test_t44_the_reboots_late_off_does_not_cancel` |
-  | P1 | the bare-idle rule is removed (a bare idle is a normal idle) | `test_rf1_a_hand_stop_while_dead_holds` |
-  | P2 | both P2 checks → `true` | `test_rf2_a_hand_stop_during_an_attempt_wins` |
+  | M24 | the stop message although nothing was told | `test_t15_a_manual_off_in_wait_cancels_silently` |
+  | M25 | no trip grace on R1's trigger path | `test_t16_an_off_2_s_before_the_trip_still_starts_the_episode` |
+  | M26 | no own-off grace in rule 2 | `test_t16_the_devices_off_3_s_after_the_trip_does_not_cancel` |
+  | M27 | wanted_entity is ignored | `test_t17_wanted_off_means_no_episode` |
+  | M28 | step 4 does not re-check wanted | `test_t17_wanted_off_during_steps_1_to_3_blocks_the_switch_on` |
+  | M29 | the tick does not start episodes | `test_t18_a_missed_trip_starts_on_the_tick` |
+  | M30 | no fallback for an unusable helper | `test_t19_an_unusable_helper_is_idle_with_one_warning` |
+  | M31 | the heater's turn_on without continue_on_error | `test_t20_a_raising_turn_on_is_notup` |
+  | M32 | the reboot is only a turn_on | `test_t21_a_reboot_switch_already_on_is_written_off_then_on` |
+  | M33 | an empty overheat input is not normalised | `test_t22_loads_without_optional_inputs` |
+  | M34 | R9 ignores the cause | `test_t23_an_overheat_failure_waits_10_min` |
+  | M35 | mode queued | `test_t24_one_run_at_a_time` |
+  | M36 | over-current wins | `test_t25_overheat_wins_when_both_read_on` |
+  | M37 | a default changed (watch 60 → 30) | `test_t26_defaults_are_his_numbers` |
+  | M38 | a short hold window (60 → 5 min) | `test_t10b_a_recover_trip_cycle_reaches_the_limit` |
+  | M39 | success judged by the fault sensors only | `test_t20_a_raising_turn_on_is_notup` |
+  | M40 | the heater trigger without from: on | `test_t27_the_node_back_after_a_power_cut` |
+  | M41 | the over-current trigger without from: off | `test_t27_the_node_back_after_a_power_cut` |
+  | M42 | R5b missing | `test_t28_trips_during_wait` |
+  | M43 | the own-off grace measured from t0 | `test_t28_the_devices_off_after_a_trip_in_the_probe_does_not_cancel` |
+  | M44 | R10 without the fault check | `test_t29_a_fault_back_at_the_end_of_the_hold_is_a_failure` |
+  | M45 | the watch's time-out judged on the switch state alone | `test_t30_the_node_dies_at_the_first_command` |
+  | M46 | R10 without the reachability and switch checks | `test_t31_the_node_dies_in_the_probe` |
+  | M47 | the watch ignores the switch | `test_t32_a_manual_off_in_the_watch_cancels` |
+  | M48 | R5 by the unwanted trigger only | `test_t33_wanted_off_in_the_watch_cancels_at_the_next_tick` |
+  | M49 | the trip grace on the tick path | `test_t34_no_grace_on_the_tick_path` |
+  | M50 | the helper guard removed | `test_t35_a_short_helper_touches_nothing`, `test_t36_a_missing_helper_touches_nothing` |
+  | M51 | notify_actions before the helper write | `test_t38_a_failing_notify_changes_nothing_else` |
+  | M52 | the guard logs a warning at every run | `test_t36_a_missing_helper_touches_nothing` |
+  | M53 | the latch check 2 s after the clear | `test_t37_the_latch_check_waits_for_the_devices_repeat` |
+  | M54 | wanted off cancels only from wait | `test_t33_wanted_off_in_probe_and_in_dead_cancels` |
+  | M55 | recovered requires limit | `test_t39_recovered_after_only_dead` |
+  | M56 | the persistent notification is never created | `test_t40_created_at_the_limit_and_dismissed_at_stop` |
+  | M57 | no repeat counter | `test_t42_repeat_trips` |
+  | M58 | attempts is n - 1 | `test_t41_message_variables` |
+  | M59 | no te grace | `test_t44_the_reboots_late_off_does_not_cancel` |
+  | M60 | rule 2 cancels without waiting for a fault | `test_t43_an_off_4_s_before_an_overheat_does_not_cancel` |
+  | M61 | only parse errors fall back | `test_t19_an_unusable_helper_is_idle_with_one_warning` |
+  | M62 | an optional entity defaults to an empty string | `test_t22_loads_without_optional_inputs` |
+  | M63 | no dismiss at stop | `test_t40_created_at_the_limit_and_dismissed_at_stop` |
+  | M64 | a repeat message at every episode past the threshold | `test_t42_repeat_trips` |
+  | M66 | the persistent notification after notify_actions | `test_t38_a_failing_notify_changes_nothing_else` |
+  | M67 | R10u never sends the dead message (review m3) | `test_t31_the_hold_ends_while_dead_after_the_limit` |
+  | M68 | R12 never sends the limit message (review m3) | `test_t14_a_stale_third_attempt_sends_the_limit` |
+  | P1 | a bare idle is a normal idle | `test_rf1_a_hand_stop_while_dead_holds` |
+  | P2 | an attempt overwrites a hand edit | `test_rf2_a_hand_stop_during_an_attempt_wins` |
+  | P8 | repeat at the limit even when the limit is 1 | `test_rf3_a_limit_of_one_messages_at_the_first_failure`, `test_p8_a_limit_of_one_repeats_at_the_second_fault` |
 
-- [ ] **Step 4: Run them.** `uv run pytest tests/test_32_mutation_check.py -q`. Expected: `16 passed`. Then the
-  battery: `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python scripts/mutation_check_hot_tub.py`, in the
-  background (67 mutations, each running one to three tests).
-  - Expected: `baseline  … named killers: green`, 67 `killed` lines, and `all 67 mutations killed`.
+- [ ] **Step 4: Run them.** `uv run pytest tests/test_32_mutation_check.py -q`. Expected: `16 passed` (13 + 3). Then
+  the battery, in the background: `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python
+  scripts/mutation_check_hot_tub.py`.
+  - Expected (the run in Provenance): `baseline  55 named killers: green`, 70 `killed` lines, and
+    `all 70 mutations killed`.
   - A `SURVIVED` or `ERRORED` line is a finding. Strengthen the named test (red first on the mutant, green on the
     real blueprint), or report a mutant that cannot be killed with its reason. Never rename a killer to one that
     happens to fail.
-- [ ] **Step 5: Commit**, with the battery's last 70 lines in the commit body.
+- [ ] **Step 5: Commit**, with the battery's last 72 lines in the commit body.
 
 ```bash
 git add scripts/mutation_check_hot_tub.py tests/test_32_mutation_check.py
-git commit -m "test(hot-tub-recovery): mutation battery M1–M64, M66, P1, P2, each with a named killer (W-8 D56)"
+git commit -m "test(hot-tub-recovery): mutation battery M1–M68, P1, P2, P8, each with a named killer (W-8 D56)"
 ```
 
 ---
@@ -2095,8 +3700,8 @@ git commit -m "test(hot-tub-recovery): mutation battery M1–M64, M66, P1, P2, e
 ### Task 12: Whole-branch review, fix wave, scoped re-review, merge `master` in (controller)
 
 - [ ] **Step 1:** Run a whole-branch review of `git diff master...HEAD` with a fresh reviewer, against the spec, the
-  Global Constraints and the plan calls P1–P7. Name P1, P2 and P6 for explicit review: they go beyond the spec's
-  text.
+  Global Constraints and the plan calls P1–P8 (spec D57–D61). Name P1, P2 and P6 for explicit review: they go
+  beyond the approved draft's text.
 - [ ] **Step 2:** Run one fix wave for the adopted findings, with a failing test first for each behaviour change and a
   battery entry for each new rule. Then run a scoped re-review of the fix commits.
 - [ ] **Step 3:** Merge `master` into the branch. Resolve by adapting this branch to master's shape. Never restructure
@@ -2109,7 +3714,7 @@ git commit -m "test(hot-tub-recovery): mutation battery M1–M64, M66, P1, P2, e
   - the head commit;
   - the test count and the mutation count, with the command output;
   - the review findings and their resolutions;
-  - P1–P7.
+  - P1–P8 and amendment 1 (D57–D61).
 
 ---
 
@@ -2186,8 +3791,17 @@ asyncio.run(main(json.loads(sys.argv[1])))
   - Send `{"type":"config/entity_registry/update","entity_id":"button.ground_floor_hot_tub_heating_idle_heat_alarm_heat_sensor_status","disabled_by":null}`.
   - Wait until Z-Wave JS has reloaded and **every** §9.1 entity reads something other than `unavailable`. Poll
     every 30 s, for at most 10 min.
-  - If they are not back by then, stop and report. The automation does not exist yet, so nothing acts on the
-    heater.
+  - If they are not back by then, stop and report (review m8). The automation does not exist yet, so nothing acts
+    on the heater. The report says what is installed (the blueprint file with its sha256, the helper, the enabled
+    button), and hands over the remainder as exact commands for when the entities are back:
+    - Step 6 (S1): `uv run python <scratchpad>/w8_ws.py '{"type":"get_states"}'` filtered to the §9.1 entities, then
+      S1 as Task 14 states it;
+    - Step 7: `ssh -S ~/.ssh/cm/lav918-d -O check giaever-online@192.168.254.254 && ssh -S ~/.ssh/cm/lav918-d
+      giaever-online@192.168.254.254 'sudo docker exec homeassistant cp /config/automations.yaml
+      /config/automations.yaml.w8-<stamp>'`, the append, `POST /api/config/core/check_config`, `automation.reload`;
+    - Step 8: the deploy record.
+    - Re-disabling the button (`{"type":"config/entity_registry/update","entity_id":"button.ground_floor_hot_tub_heating_idle_heat_alarm_heat_sensor_status","disabled_by":"user"}`)
+      is another Z-Wave JS reload of the whole entry, the door lock included: his call, not part of the stop.
 - [ ] **Step 6: Acceptance S1** (deploy step 5, before the instance exists). See Task 14. Record which instance S3–S9
   use.
 - [ ] **Step 7: Add the instance** (deploy step 6):
@@ -2297,8 +3911,13 @@ Each is checked from the helper's `r` history and the switches' logbook (D51).
 | D54 recovered message | 8 | T6 |
 | D55 how to stop | 7, 10 | P1, P2; README; RF1, RF2 |
 | D56 README and battery | 10, 11 | `test_09_docs.py`; `mutation_check_hot_tub.py` |
+| D57 a hand stop holds (P1) | 7 | option P1, R1's `not bare`; RF1; mutation P1 |
+| D58 an attempt yields to a hand edit (P2) | 7 | the two P2 checks; RF2; mutation P2 |
+| D59 an ending idle keeps `r` (P6) | 4, 7 | R10, R5; T1, T32 |
+| D60 T44 ends `notup` (P7) | 7 | T44; M59 |
+| D61 `repeat` needs 2 faults (P8) | 8 | R1's event; RF3, `test_p8_…`; mutation P8 |
 | §5.5 restart table | 9 | T13, T14 |
 | T1–T44, T10b | 1–9 | the File structure table |
-| M1–M64, M66 | 11 | the battery table |
+| M1–M64, M66, M67, M68, P1, P2, P8 | 11 | the battery table |
 | S1–S11 | 13, 14 | |
 | V1–V6 | 14 | follow-ups; V4 by S2 and S6, V5 by S1 |
