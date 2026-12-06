@@ -234,3 +234,153 @@ exact reopen command the deploying session offers, so it does not have to redisc
   rollback.
 - **A1's fix.** Neither option is built. My scratch test shows the gap; it does not show a fix.
 - **Mutations by hand.** Only M36 and M60. The other 68 rest on the battery's run above.
+
+---
+
+# Round 2: spec amendment 2 (83805bc) and plan fix wave 2 (b572e44)
+
+**Reviewed:**
+- spec `83805bcd7f043fe84119abf4686934af8f5f03c1`, the diff `ff72704..83805bc`, spec file only;
+- plan `b572e4444c43474bce0666150c01eebbe2e6c251`, the diff `3feb52a..b572e44`, and its section "Re-review fix wave
+  2".
+
+The controller ruled option (a) on A1. The rules are as in round 1: read-only on Hytta, the token file not opened,
+everything in my scratch directory with the repo venv (HA 2026.10.4), and the heavy runs under the flock.
+
+## Two corrections to round 1 first
+
+1. **My suggested mechanism for A1 was wrong.** I wrote "`last_changed` later than the helper's". The writer's
+   pushback holds, and I reproduced it: an HA restart gives the helper a new `last_changed`, and the Z-Wave entities
+   get one after it. With that reading, a restart after a stop on a dead node ends the stop, and the dead node is
+   told `dead` again. Details below.
+2. **In round 1 I missed a second way out of the stop: "no fault reads `on`."** That release came in with
+   amendment 1. `unavailable` is not `on`, so a stop also ends at any tick where the fault sensors read
+   `unavailable`. An HA restart can produce exactly that (B1).
+
+## Verdicts
+
+| Item | Verdict |
+|---|---|
+| D57 as amended (83805bc) | **Re-approved with one required change (B1, Important)**. The trigger mechanism is sound, closes A1 and is the right reading of the ruling. But the stop's other release, "no fault reads `on`", still lets a restart end it, against §5.5's new row "A restart does not end that stop". The change is one condition: release when the fault sensors read `off`. I ran it against the whole suite |
+| Rest of amendment 2 (§5.5, §5.6, §6.3, §7, §17 a1, §18) | **Re-approved**. Nothing in it goes beyond his answers (decisions 1–5); B1's change touches §5.5's idle row and D57's justification only |
+| Plan b572e44 | **approve_with_changes**. A1's tests, A1, A1w, A1r, P9 (p2) and the reopen command (p3) all hold. The change carries B1 into P1's condition, a test and a battery row |
+
+Counts. Amendment 2: Important 1 (B1) · Minor 2 (b2, b3). Plan: B1 again, counted once · Minor 0 new.
+
+## What I ran (round 2)
+
+I rebuilt from the plan text at `b572e44`, with the same assembler as in round 1:
+- `git archive b572e44`, then every task's Step 3 followed literally.
+- Task 7's three new insert points all found their anchors: after the `unwanted` trigger, after `Read`'s
+  `unwanted:`, and after `Read`.
+- The blueprint has `rearm_heater` and `rearm_wanted` as triggers and `rearmed` in `Read`.
+- P1's condition is `bare and ((tid == 'tick' and not fault_on) or rearmed)`.
+- No other rule reads `rearm_*` (I grepped every `tid` use), so the new triggers do nothing outside a bare idle.
+
+| Run | Result |
+|---|---|
+| `python -m pytest tests/hot_tub -q` | **`81 passed in 144.22s`** |
+| `python -m pytest tests/test_32_mutation_check.py -q` | **`16 passed`** |
+| `ruff check` (hot_tub, the script, test_32) | **`All checks passed!`** |
+| the battery | **`baseline  58 named killers: green`**, then **73 `killed` lines and `all 73 mutations killed`**, exit 0. A1 is killed by `test_a1_switching_the_heater_on_after_a_stop_rearms`, A1w by `test_a1_with_wanted_only_wanted_switched_on_ends_the_stop` and A1r by `test_a1_a_restart_does_not_end_a_stop` |
+| per-task replay | Every red and green matches the plan's "Expected (replayed)" lines, counts and test names: 4; 9f/2p, 15; 4f/2p, 21; 8f, 29; 7f/1p, 37; 7f, 44; **12f/7p, 63**; 8f/2p, 73; 2f/2p, 77; 4f, **81** |
+
+**The restart case, both ways, by hand.** I ran `test_a1_a_restart_does_not_end_a_stop`, which simulates the
+restart's writes with `force_update=True`. I checked that this really gives a fresh `last_changed`:
+`core.py:2457-2459`, `same_state = … and not force_update`.
+- **Trigger (the plan):** `1 passed`. The stop holds.
+- **Literal reading** (`rearmed` → `is_state(w, 'on') and states[w].last_changed > states[helper_id].last_changed`):
+  `1 failed`, with `RESTART {'p': 'dead', …, 'told': ['dead'], …} ['dead', 'dead']`. That is the loop D57 exists to
+  stop. The same literal reading passes the A1 test, so both readings close A1's direct case; only the trigger also
+  survives a restart.
+
+## B1 (Important). A restart can still end a stop, through "no fault reads `on`"
+
+**Where it happens:**
+- HA writes `unavailable` at `EVENT_HOMEASSISTANT_START` for every registered entity that is not yet in the state
+  machine (`helpers/entity_registry.py:2827-2837`, `_write_unavailable_states`).
+- When Z-Wave JS has not finished loading by then, the heater, the fault sensors and the node status read
+  `unavailable` until it does.
+- At the cabin, power cuts restart the Pi with HA and zwave-js-ui together. A tick in that window sees `bare`,
+  `tid == 'tick'` and `not fault_on`, and P1 rewrites the stop as a normal idle.
+- When Z-Wave JS loads, the dead node's switch and its stale fault read `on` again (§2.1: available while dead). The
+  `unavailable` → `on` change fires no trigger, and the tick then starts an episode (R1, D48).
+- That episode goes `dead` and sends `dead` again. When the node returns, the next attempt switches the heater on
+  after his stop.
+
+**Reproduced** (scratch test `test_zz_restart_window.py`, not part of the plan):
+- Setup: RF1's setup, then his stop while the node is dead.
+- The restart: the helper is re-written, then the heater, OC and the node status are set to `unavailable` for one
+  tick (61 s), then back to `on`/`on`/`dead`, followed by 3 h.
+- On the plan's blueprint: `in window {'p': 'idle', 'k': 0, …}` (the stop is gone), then `after {'p': 'dead', …,
+  'told': ['dead'], …} ['dead', 'dead']`, which is `1 failed`.
+
+**Fix.** Release on faults that read `off`, not on faults that do not read `on`. P1's condition becomes:
+`bare and ((tid == 'tick' and is_state(oc_id, 'off') and (oh_id == '' or is_state(oh_id, 'off'))) or rearmed)`.
+
+With that one change:
+- My window test passes.
+- `tests/hot_tub` gives **`82 passed`** (the 81 and mine), including every A1 test, RF1 and
+  `test_a1_after_a_stop_while_dead_the_heater_waits_for_his_on`.
+  - That last test still holds because its node returns with the heater `off` and the fault stale `on`. Under the
+    fix the stop now holds through the `unavailable` spell instead of ending in it. Nothing runs until his `on`,
+    which is what the test asserts.
+
+**What has to change:**
+- D57's sentence "a node coming back (`unavailable` → `on`; its faults then read `unavailable`, not `on`, so the stop
+  has already ended at a tick)" changes accordingly.
+- §5.5's idle row: "no fault reading `on`" becomes "the faults reading `off`".
+- The plan gets a test for the window and a battery row (`'off'` → `not on`), and the A1 mutation's anchor is updated.
+
+**He would see the difference only as "the stop holds".** That is D55/D57's purpose, so it is within the
+controller's ruling.
+
+## Amendment 2 against his answers and the brief's questions
+
+- **Is the trigger sound?** Yes:
+  - `from: "off"` `to: "on"` does not fire on a restart (there is no old state, or `unavailable` → `on`), nor on a
+    node's return.
+  - It fires for his `on`, and for W-9's `wanted` `on`.
+  - Inside an attempt the heater's own `off` → `on` is dropped by `mode: single`.
+  - Outside a bare idle `rearmed` matches no rule.
+  - One cost: a rearm run holds the single slot for milliseconds, so a fault trigger in the same instant is dropped.
+    The tick catches it anyway (T18), as for any missed trip.
+- **Does it close A1?** Yes. `test_a1_switching_the_heater_on_after_a_stop_rearms` is my round-1 case inverted: one
+  normal episode runs, it holds, and a later trip starts another. Mutation A1 removes the release, and the test
+  kills it.
+- **Does it keep D57's purpose?** Yes for the restart the plan models, no for a restart with an `unavailable` window
+  (B1). After B1's change, yes for both.
+- **The residual** (an `on` while HA is down, while the automation is off, or during a run): acceptable.
+  - Each case needs his `on` to be the only one and to land in a window he controls or that lasts milliseconds.
+  - The stop then lasts until the faults read `off` or the next `off` → `on`.
+  - Worth one sentence in the README rather than a question to him (b2).
+- **§5.5, §5.6, §7, §18 against decisions 1–5:**
+  - Decision 1 ("recover only if the heater was on"; the thermostat decides) is kept: the stop ends only on an `on`.
+  - Decisions 2–5 are untouched.
+  - §7 now says W-9's `wanted` `off` → `on` ends a stop, which is the W-9 seam he accepted.
+
+**b2 (Minor). Say the residual where he reads it.** Add to the README's "Stopping an episode": "If you switch the
+heater on while Home Assistant is down or the automation is off, switch it off and on again once it is back."
+
+**b3 (Minor, for the W-9 era). With *Wanted* set, his own heater `off` → `on` does not end a stop.** Only
+`rearm_wanted` counts (A1w pins it). A thermostat that keeps wanting heat through a cold spell never gives an
+`off` → `on`, so after his stop and his manual fix, recovery stays off until the thermostat cycles or the faults read
+`off`. Accepting either trigger costs nothing: with *Wanted* `off`, the normal idle starts no episode. `wanted_entity`
+stays empty at deploy (§9.1), so this can wait for W-9's own review.
+
+## The plan's round-1 minors
+
+- **p2:** recorded as plan call P9, which names R11's tick and the 120-s bound. Fixed.
+- **p3:** Task 13 Step 1 now names the exact command (`ssh -fNM -S ~/.ssh/cm/lav918-d -o IdentityAgent=none …
+  -i ~/.ssh/id_ed25519_sk giaever-online@192.168.254.254`, offered through `offer_command`). It matches the house's
+  recorded working route. I did not run it. Fixed.
+- **p1:** P1's rule, RF1 and the README now follow A1. The README says when a stop ends, and
+  `test_readme_says_how_to_stop_an_episode` asserts it. B1's change extends this.
+
+## Not checked (round 2)
+
+- **The restart window at Hytta.** I did not check that Z-Wave JS loads after `EVENT_HOMEASSISTANT_START` there:
+  reading HA's history needs the token, which I did not open. B1 rests on HA's source and on the harness, not on a
+  logged Hytta restart.
+- **The B1 fix as a battery row.** I ran the suite on it, not a mutation.
+- **HA 2026.11.1, the whole-repo suite, and Tasks 12–14**, as in round 1.
