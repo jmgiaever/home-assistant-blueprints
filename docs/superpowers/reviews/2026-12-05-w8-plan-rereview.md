@@ -384,3 +384,56 @@ stays empty at deploy (§9.1), so this can wait for W-9's own review.
   logged Hytta restart.
 - **The B1 fix as a battery row.** I ran the suite on it, not a mutation.
 - **HA 2026.11.1, the whole-repo suite, and Tasks 12–14**, as in round 1.
+
+---
+
+# Round 3 (scoped): spec amendment 3 (32e18db) and plan fix wave 3 (352b0c9)
+
+**Reviewed:**
+- spec `32e18dbb6c9f3292034485284fdca8d2a8a34433`, the diff `83805bc..32e18db`;
+- plan `352b0c9a417617e41dcfcd18978927b6600f5053`, the diff `b572e44..352b0c9`.
+
+Only what changed is reviewed here. The rules are as before: read-only on Hytta, the token not opened, my scratch
+directory, the repo venv (HA 2026.10.4), and the heavy runs under the flock.
+
+## Verdicts
+
+| Item | Verdict |
+|---|---|
+| Amendment 3 | **Re-approved**. D57's tick release is now "the fault sensors read `off`" (over-current `off`, and overheat `off` when set). That is my B1 fix word for word, and §5.5, §5.6 and D57 agree. The b2 residual is stated in D57 and in the README. The b3 note for W-9 is in §7 with no behaviour change. §19 maps the changes. Nothing here goes beyond his decisions 1–5: the change only makes his stop hold through a restart |
+| Plan 352b0c9 | **approve**. B1's test, mutation B1 and the updated A1 anchor all hold (below). No new findings |
+
+One consequence that amendment 3 states itself, which I accept: a fault sensor that never reads `off` again
+(removed, or stuck `unknown`) holds a stop until his `on`. That fails safe in the direction D55 asks for, and his `on`
+still ends it.
+
+## What I ran (round 3)
+
+I rebuilt from the plan text at `352b0c9` with the round-2 assembler.
+- The step instructions are unchanged from `b572e44`.
+- Only these fenced blocks differ: `test_06_cancel.py`, P1's option, the README section, `test_09_docs.py`, the
+  `test_32` append and the battery script.
+- The assembled P1 condition is
+  `bare and ((tid == 'tick' and is_state(oc_id, 'off') and (oh_id == '' or is_state(oh_id, 'off'))) or rearmed)`.
+
+| Run | Result |
+|---|---|
+| `python -m pytest tests/hot_tub -q` | **`82 passed`** |
+| `python -m pytest tests/test_32_mutation_check.py -q` | **`16 passed`** (its anchor check covers the new A1 anchor `" or rearmed) }}"` and B1's) |
+| `ruff check` (hot_tub, the script, test_32) | **`All checks passed!`** |
+| the battery | **`baseline  59 named killers: green`**, then **74 `killed` lines and `all 74 mutations killed`**, exit 0. B1 is killed by `test_b1_a_restart_with_an_unavailable_window_does_not_end_a_stop`, and A1 (new anchor) by `test_a1_switching_the_heater_on_after_a_stop_rearms` |
+| Task 7 red (test_06 on the blueprint after Task 6), then green | `12 failed, 8 passed`, then `64 passed`. Both match the plan's Expected lines. The B1 test is among the early passes, as the restart test is: nothing ends a stop before Task 7, and mutation B1 is its proof |
+| B1 by hand (`'off'` → `not fault_on`) | **Both** `test_b1_…` and the strengthened `test_a1_after_a_stop_while_dead_the_heater_waits_for_his_on` fail |
+
+**The tests.**
+- `test_b1_…` is my round-2 scratch test with one more assertion: the stop must still hold inside the 61-s window,
+  not only after it. That makes it slightly stronger than mine.
+- `test_a1_after_a_stop_while_dead_…` now asserts that the stop holds through the node's `unavailable` spell (the
+  helper is `{"p":"idle"}` exact). The README's residual sentence ("switch it off and on again once it is back") is
+  asserted by `test_09_docs.py`.
+
+## Not checked (round 3)
+
+- No full per-task replay this round; I replayed Task 7 only, since that is where the code changed.
+- I did not check the Hytta restart timing (round 2's caveat stands).
+- HA 2026.11.1, the whole-repo suite and Tasks 12–14 were not run.
