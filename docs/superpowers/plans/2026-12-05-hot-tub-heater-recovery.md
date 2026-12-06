@@ -27,22 +27,24 @@ his back-off, messages his phone after the attempt limit, keeps trying hourly, a
 **Spec:** `docs/superpowers/specs/2026-12-05-hot-tub-heater-recovery-design.md`, approved by Joachim at `c1a55a3`
 (branch `spec/w8-hot-tub-recovery`), with **amendment 1** at `ff72704` (D57–D61: the plan calls P1, P2,
 P6, P7 and P8 as decisions) and **amendment 2** at `83805bc` (D57 corrected after the re-review, A1: a hand
-stop also ends when the heater is switched on; for reviewer slot 4's re-approval). It holds decisions D1–D61, tests T1–T44 (and T10b),
+stop also ends when the heater is switched on) and **amendment 3** at `32e18db` (the stop's tick release needs
+the faults to read `off`; a note for W-9). It holds decisions D1–D61, tests T1–T44 (and T10b),
 mutations M1–M64 and M66, and acceptance S1–S11. Before their task, executors read:
 - §5, behaviour (the R-table and the attempt);
 - §6, the interface;
 - the T-rows their task names in §8;
 - §10, the D-numbers their task names.
 
-**Provenance, stated narrowly** (this revision answers the re-review of `3feb52a` (fix wave 2) and, before it, the
-plan review of `ff03816` (fix wave 1); the two maps are the next sections):
+**Provenance, stated narrowly** (this revision answers the re-review's round 2 on `b572e44` (fix wave 3), and before
+it round 1 on `3feb52a` (fix wave 2) and the plan review of `ff03816` (fix wave 1); the three maps are the next
+sections):
 - **Every code block below was run** in a scratch copy of the repo (`git archive` of this branch) with the repo's
   venv (HA 2026.10.4, `pytest-homeassistant-custom-component` 0.13.375). The blueprint, `fakes.py`, `conftest.py`,
   the ten test modules, the README section, `scripts/mutation_check_hot_tub.py` and the `test_32` additions are the
   files that ran, copied into this plan by a script, not retyped.
-  - On the finished blueprint: `tests/hot_tub` **81 passed**; `tests/test_32_mutation_check.py` **16 passed**;
+  - On the finished blueprint: `tests/hot_tub` **82 passed**; `tests/test_32_mutation_check.py` **16 passed**;
     `ruff check` on `tests/hot_tub`, the script and `test_32` clean.
-  - The battery: **`all 73 mutations killed`, 73 `killed` lines** (baseline: the 58 named killers green first).
+  - The battery: **`all 74 mutations killed`, 74 `killed` lines** (baseline: the 59 named killers green first).
   - Each task's red and green steps were **replayed**: the blueprint was cut into the task segments shown in each
     Step 3, the file after task *N*−1 was built, and task *N*'s tests were run on it (the red line), then every test
     module up to *N* on the file after task *N* (the green line). The "Expected" lines quote that replay.
@@ -63,6 +65,20 @@ plan review of `ff03816` (fix wave 1); the two maps are the next sections):
     (`helpers/script.py:621-622`), so a test checks only "Unexpected error" (review I3).
   - The frozen clock's jumps make asyncio log "Executing <Task …> took 30.000 seconds" at WARNING. The tests' `loud()`
     therefore counts only `homeassistant.*` loggers, the house filter of `tests/motion_lights/test_02_countdown.py`.
+
+## Re-review round 2, fix wave 3: finding → change
+
+Round 2 of the re-review: `docs/superpowers/reviews/2026-12-05-w8-plan-rereview.md` ("Round 2" onward), branch
+`review/w8-spec`, `415e7aa`. It confirmed fix wave 2's trigger and withdrew its `last_changed` reading; amendment 2
+re-approved with one required change (B1, Important); plan `b572e44` *approve_with_changes*; b2 and b3 Minor. I
+verified B1 by running the reviewer's window test on `b572e44`'s blueprint: `['dead', 'dead']`, the stop gone in
+the window.
+
+| Finding | Verified | Change |
+|---|---|---|
+| B1 a restart's `unavailable` window ends a stop through "no fault reads `on`" | Yes (above). HA writes `unavailable` at `EVENT_HOMEASSISTANT_START` for entities not yet loaded (`helpers/entity_registry.py:2827-2837`) | Spec amendment 3 at `32e18dbb6c9f3292034485284fdca8d2a8a34433`, its own commit (D57, §5.5 idle row, §5.6). Option P1 (Task 7): `bare and ((tid == 'tick' and is_state(oc_id, 'off') and (oh_id == '' or is_state(oh_id, 'off'))) or rearmed)`. New test `test_b1_a_restart_with_an_unavailable_window_does_not_end_a_stop` (the reviewer's scratch test). Mutation B1 (`'off'` → `not fault_on`), killed; mutation A1's anchor is now ` or rearmed) }}` → `) }}`. `test_a1_after_a_stop_while_dead_the_heater_waits_for_his_on` now asserts the stop itself holds (`{"p": "idle"}`) through the node's `unavailable` spell |
+| b2 the residual is not in the README | Yes | "Stopping an episode" adds: "If you switch the heater on while Home Assistant is down or the automation is off, switch it off and on again once it is back."; `test_readme_says_how_to_stop_an_episode` asserts it. The README's release reads "until the fault sensors read off" |
+| b3 with *Wanted* set, his own heater `on` does not end a stop | Yes (A1w pins it) | No behaviour change. Spec §7 notes it for W-9's review (amendment 3) |
 
 ## Re-review fix wave 2: finding → change
 
@@ -225,7 +241,7 @@ Found while building, beyond the review:
   with a Bash timeout of 600000 ms or in the background. A single module runs as
   `uv run pytest tests/hot_tub/<file> -q`.
 - **Read-only on HA, the Pi and Z-Wave** until Joachim gives his deploy go to the session that deploys (Task 13).
-- **Plan calls** (not in the approved spec text; P1, P2, P6, P7 and P8 are now spec D57–D61, amendments 1 and 2):
+- **Plan calls** (not in the approved spec text; P1, P2, P6, P7 and P8 are now spec D57–D61, amendments 1–3):
   1. **P1, a hand stop holds (D57).** §5.6 and D55 promise that setting the helper to `{"p":"idle"}` ends an episode.
      As draft 4 specified it, it did not, in exactly the cases the `limit` and `dead` messages are sent for:
      - after a failed attempt, the over-current sensor still reads `on` and the switch still reads `on` (stale,
@@ -235,14 +251,15 @@ Found while building, beyond the review:
 
      The rule: a **bare** idle (`p` = `idle` with no `k` key, as only a hand edit writes it) blocks the tick-path
      start while any fault sensor reads `on` and nobody switches the heater on. Option P1 rewrites it as a normal idle
-     (`k` 0, `k0` now) at a tick at which no fault reads `on`, **or** when the heater switch (with `wanted_entity`
+     (`k` 0, `k0` now) at a tick at which the fault sensors read `off` (over-current, and overheat when set; an
+     `unavailable` sensor does not release it, re-review B1, amendment 3), **or** when the heater switch (with `wanted_entity`
      set: that entity) goes `off` → `on` after the stop (triggers `rearm_heater`, `rearm_wanted`; re-review A1, the
      controller's ruling, spec amendment 2). Then the normal idle rules apply: a fault that still reads `on` with the
      heater `on` starts one normal episode at the next tick (D48), which clears the stale copy and re-arms recovery.
      A new trip starts an episode only through its sensor's `off` → `on`. A restart does not end a stop (Fix wave 2,
      "Why not `last_changed`"). **Side effect** (spec D57, §7): after his hand stop, the tick-path start (§5.5's idle
      row, §7's W-9 path while a fault is latched) waits for that `off` → `on`, or for the fault to read `off`. Pinned
-     by RF1, the four `test_a1_…` tests and mutations P1, A1, A1w and A1r.
+     by RF1, the four `test_a1_…` tests, the B1 window test and mutations P1, A1, A1w, A1r and B1.
   2. **P2, an attempt yields to a hand edit (D58).** If the helper no longer holds this attempt's `try` object, the
      run stops without a command or a write: checked at step 4, before the heater `off`, and again before the
      outcome write. Pinned by RF2 and mutation P2.
@@ -313,7 +330,7 @@ the task that owns the code:
 | `tests/hot_tub/test_08_restart.py` | T13, T14 (two), T24 | 9 |
 | `tests/hot_tub/test_09_docs.py` | README and description | 10 |
 | `README.md` | new section "Hot tub heater recovery" | 10 |
-| `scripts/mutation_check_hot_tub.py` | new: M1–M64, M66, M67, M68, P1, P2, P8, A1, A1w, A1r with named killers | 11 |
+| `scripts/mutation_check_hot_tub.py` | new: M1–M64, M66, M67, M68, P1, P2, P8, A1, A1w, A1r, B1 with named killers | 11 |
 | `tests/test_32_mutation_check.py` | the hot-tub battery's static checks | 11 |
 
 
@@ -2330,7 +2347,7 @@ git commit -m "feat(hot-tub-recovery): reachability and the dead node (W-8 R4, R
 
 ---
 
-### Task 7: Cancels and hand stops (R5; D20, D21, D42, D49, D50, D55, P1, P2, P6; T15, T16 own `off`, T17, T28 probe, T32, T33, T43, T44, RF1, RF2, A1)
+### Task 7: Cancels and hand stops (R5; D20, D21, D42, D49, D50, D55, P1, P2, P6; T15, T16 own `off`, T17, T28 probe, T32, T33, T43, T44, RF1, RF2, A1, B1)
 
 **Files:**
 - Modify: `automation/hot_tub_heater_recovery.yaml`
@@ -2343,14 +2360,14 @@ git commit -m "feat(hot-tub-recovery): reachability and the dead node (W-8 R4, R
 - [ ] **Step 1: Write the failing tests** in `tests/hot_tub/test_06_cancel.py`:
 
 ```python
-"""Cancels and hand stops: R5 with the two-sided grace (D21, D42, D49, D50), wanted_entity (D20), P1 (D57, A1), P2."""
+"""Cancels and hand stops: R5 with the two-sided grace (D21, D42, D49, D50), wanted_entity (D20), P1 (D57), P2."""
 
 import json
 
 from homeassistant.core import HomeAssistant
 
 from .conftest import HELPER, IDLE, NOTE, WANTED, episode, events, helper, set_helper, settle, starts, switch_ons, trip
-from .fakes import HEATER, OC, OH, FakePuck
+from .fakes import HEATER, NODE, OC, OH, FakePuck
 
 WANT = {"wanted_entity": WANTED}
 
@@ -2585,11 +2602,39 @@ async def test_a1_a_restart_does_not_end_a_stop(hass: HomeAssistant, puck: FakeP
     assert helper(hass) == {"p": "idle"} and events(seen) == ["dead"] and len(puck.calls) == calls
 
 
+async def test_b1_a_restart_with_an_unavailable_window_does_not_end_a_stop(hass: HomeAssistant, puck: FakePuck, seen,
+                                                                         clock, recovery) -> None:
+    """D57 after re-review B1: at HA's start the registry writes `unavailable` for entities Z-Wave JS has not loaded
+    yet. A tick in that window must not end a stop (the faults read unavailable, not off); when the dead node's
+    entities come back `on`, nothing runs and `dead` is not sent again."""
+    await recovery()
+    puck.trip_on_switch_on(1)
+    await trip(puck)
+    await clock.until(lambda: starts(puck), 200, "attempt 1")
+    await clock.advance(80)
+    puck.dead("raise")
+    await clock.until(lambda: helper(hass)["p"] == "dead", 200, "dead")
+    await set_helper(hass, '{"p":"idle"}')                      # his stop
+    await clock.advance(600)
+    calls = len(puck.calls)
+    before = {entity_id: hass.states.get(entity_id) for entity_id in (HEATER, OC, NODE)}
+    state = hass.states.get(HELPER)
+    hass.states.async_set(HELPER, state.state, state.attributes, force_update=True)      # restored first
+    for entity_id, old in before.items():
+        hass.states.async_set(entity_id, "unavailable", old.attributes)                    # the registry's placeholders
+    await clock.advance(61)                                                                # one tick in the window
+    assert helper(hass) == {"p": "idle"}
+    for entity_id, old in before.items():
+        hass.states.async_set(entity_id, old.state, old.attributes)                        # Z-Wave JS loaded, node dead
+    await clock.advance(3 * 3600)
+    assert helper(hass) == {"p": "idle"} and events(seen) == ["dead"] and len(puck.calls) == calls
+
+
 async def test_a1_after_a_stop_while_dead_the_heater_waits_for_his_on(hass: HomeAssistant, puck: FakePuck, seen,
                                                                        clock, recovery) -> None:
-    """D57 after A1, a node that goes unavailable: its faults read unavailable, not on, so the stop gives way to a
-    normal idle at once (P1). The node comes back with the heater off and the stale fault on: nothing runs until he
-    switches the heater on; then one normal episode."""
+    """D57 after A1 and B1, a node that goes unavailable: its faults read unavailable, not off, so the stop holds. The
+    node comes back with the heater off and the stale fault on: nothing runs until he switches the heater on; then
+    one normal episode."""
     await recovery()
     puck.trip_on_switch_on(1)
     await trip(puck)
@@ -2602,7 +2647,7 @@ async def test_a1_after_a_stop_while_dead_the_heater_waits_for_his_on(hass: Home
     puck.alive(returning={HEATER: "off", OC: "on"})
     await clock.advance(600)
     calls = len(puck.calls)
-    assert helper(hass)["p"] == "idle" and hass.states.get(OC).state == "on" and events(seen) == ["dead"]
+    assert helper(hass) == {"p": "idle"} and hass.states.get(OC).state == "on" and events(seen) == ["dead"]
     puck.set(HEATER, "on")
     await clock.until(lambda: helper(hass)["p"] == "wait", 200, "a normal episode")
     await clock.until(lambda: len(puck.calls) > calls, 200, "the attempt")
@@ -2636,7 +2681,7 @@ async def test_rf2_a_hand_stop_during_an_attempt_wins(hass: HomeAssistant, puck:
     assert helper(hass)["p"] == "idle"
 ```
 
-- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_06_cancel.py -q`. Expected (replayed, see Provenance): `12 failed, 7 passed`. Red: `test_a1_after_a_stop_while_dead_the_heater_waits_for_his_on`, `test_a1_switching_the_heater_on_after_a_stop_rearms`, `test_a1_with_wanted_only_wanted_switched_on_ends_the_stop`, `test_rf1_a_hand_stop_while_dead_holds`, `test_rf2_a_hand_stop_during_an_attempt_wins`, `test_t15_a_manual_off_after_the_limit_sends_stop`, `test_t15_a_manual_off_in_wait_cancels_silently`, `test_t17_wanted_off_during_steps_1_to_3_blocks_the_switch_on`, `test_t17_wanted_off_in_wait_cancels`, `test_t32_a_manual_off_in_the_watch_cancels`, `test_t33_wanted_off_in_probe_and_in_dead_cancels`, `test_t33_wanted_off_in_the_watch_cancels_at_the_next_tick`. T16, T28, T43 and T44 pass already, since nothing cancels yet. Task 11's mutations M26, M43, M60 and M59 are their real proof. `test_a1_a_restart_does_not_end_a_stop` passes already, since nothing ends a stop yet; mutation A1r is its real proof.
+- [ ] **Step 2: Run them.** `uv run pytest tests/hot_tub/test_06_cancel.py -q`. Expected (replayed, see Provenance): `12 failed, 8 passed`. Red: `test_a1_after_a_stop_while_dead_the_heater_waits_for_his_on`, `test_a1_switching_the_heater_on_after_a_stop_rearms`, `test_a1_with_wanted_only_wanted_switched_on_ends_the_stop`, `test_rf1_a_hand_stop_while_dead_holds`, `test_rf2_a_hand_stop_during_an_attempt_wins`, `test_t15_a_manual_off_after_the_limit_sends_stop`, `test_t15_a_manual_off_in_wait_cancels_silently`, `test_t17_wanted_off_during_steps_1_to_3_blocks_the_switch_on`, `test_t17_wanted_off_in_wait_cancels`, `test_t32_a_manual_off_in_the_watch_cancels`, `test_t33_wanted_off_in_probe_and_in_dead_cancels`, `test_t33_wanted_off_in_the_watch_cancels_at_the_next_tick`. T16, T28, T43 and T44 pass already, since nothing cancels yet. Task 11's mutations M26, M43, M60 and M59 are their real proof. `test_a1_a_restart_does_not_end_a_stop` and `test_b1_a_restart_with_an_unavailable_window_does_not_end_a_stop` pass already, since nothing ends a stop yet; mutations A1r and B1 are their real proof.
 - [ ] **Step 3: Add the `rearm` triggers, `rearmed`, rule 2, P1, R5, P2's checks, step 4's `wanted` check and the watch's `off`.**
 
   Insert after the `unwanted` trigger:
@@ -2695,10 +2740,10 @@ async def test_rf2_a_hand_stop_during_an_attempt_wins(hass: HomeAssistant, puck:
   Insert after option `R13 unusable helper`:
 
 ```yaml
-      - alias: "P1 a bare idle with no fault, or switched on since, becomes a normal idle"
+      - alias: "P1 a bare idle whose faults read off, or switched on since, becomes a normal idle"
         conditions:
           - condition: template
-            value_template: "{{ bare and ((tid == 'tick' and not fault_on) or rearmed) }}"
+            value_template: "{{ bare and ((tid == 'tick' and is_state(oc_id, 'off') and (oh_id == '' or is_state(oh_id, 'off'))) or rearmed) }}"
         sequence:
           - variables:
               new: "{{ {'p': 'idle', 'k': s.k, 'k0': s.k0} }}"
@@ -2824,12 +2869,12 @@ async def test_rf2_a_hand_stop_during_an_attempt_wins(hass: HomeAssistant, puck:
               event: "{{ 'stop' if ('limit' in s.told or 'dead' in s.told) else '' }}"
 ```
 
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `63 passed`.
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `64 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
 git add automation/hot_tub_heater_recovery.yaml tests/hot_tub/test_06_cancel.py
-git commit -m "feat(hot-tub-recovery): cancels, wanted_entity, the hand stop holds until he switches on (W-8 R5, D42, D49, D50, D57, P1, P2; T15–T17, T28, T32, T33, T43, T44, RF1, RF2, A1)"
+git commit -m "feat(hot-tub-recovery): cancels, wanted_entity, the hand stop holds until he switches on (W-8 R5, D42, D49, D50, D57, P1, P2; T15–T17, T28, T32, T33, T43, T44, RF1, RF2, A1, B1)"
 ```
 
 ---
@@ -3040,7 +3085,7 @@ async def test_p8_a_limit_of_one_repeats_at_the_second_fault(hass: HomeAssistant
               event: "{{ 'recovered' if ('limit' in s.told or 'dead' in s.told) else '' }}"
 ```
 
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `73 passed`.
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `74 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -3153,7 +3198,7 @@ async def test_t14_a_stale_third_attempt_sends_the_limit(hass: HomeAssistant, pu
               event: "{{ 'limit' if limit_now else '' }}"
 ```
 
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `77 passed`.
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `78 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -3198,6 +3243,7 @@ def test_readme_says_how_to_stop_an_episode() -> None:
     text = section()
     assert '{"p":"idle"}' in text and "only pauses" in text
     assert "is switched on again" in text and "one normal attempt runs" in text     # D57 after re-review A1
+    assert "switch it off and on again once it is back" in text                     # the residual (re-review b2)
 
 
 def test_readme_lists_every_input() -> None:
@@ -3244,8 +3290,10 @@ notification saying so.
 Set the helper to `{"p":"idle"}` (Developer tools → States, or the helper's dialog). That ends the episode, even
 while the device does not answer. Turning the automation off only pauses it: the next attempt can switch the heater
 on when you turn the automation on again. If *Wanted* is set, turning it off also ends the episode. A stop lasts
-until the heater (or *Wanted*, if set) is switched on again, or until no fault reads on. Then recovery is armed again:
-if HA still shows a fault when you switch the heater on, one normal attempt runs (reboot, clear, off and on).
+until the heater (or *Wanted*, if set) is switched on again, or until the fault sensors read off. Then recovery is
+armed again: if HA still shows a fault when you switch the heater on, one normal attempt runs (reboot, clear, off and
+on). If you switch the heater on while Home Assistant is down or the automation is off,
+switch it off and on again once it is back.
 
 | Input | Default | Notes |
 |---|---|---|
@@ -3284,7 +3332,7 @@ Design and decisions: `docs/superpowers/specs/2026-12-05-hot-tub-heater-recovery
     in github.com/jmgiaever/home-assistant-blueprints.
 ```
 
-- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `81 passed`.
+- [ ] **Step 4: Run them.** `uv run pytest tests/hot_tub -q`. Expected (replayed): `82 passed`.
 - [ ] **Step 5: Commit.**
 
 ```bash
@@ -3304,20 +3352,20 @@ git commit -m "docs(hot-tub-recovery): README section and blueprint description 
 - Consumes from `scripts/mutation_check.py`: `run_tests(repo_copy, killers) -> (rc, output)`,
   `judge(name, killers, rc, output) -> (verdict, kill)` and `baseline(copy, killers, what) -> bool`. Only a FAILED
   named test is a kill.
-- Produces, in `scripts/mutation_check_hot_tub.py`: `MUTATIONS` (73 rows: M1–M64, M66, M67, M68, P1, P2, P8, A1, A1w, A1r),
+- Produces, in `scripts/mutation_check_hot_tub.py`: `MUTATIONS` (74 rows: M1–M64, M66, M67, M68, P1, P2, P8, A1, A1w, A1r, B1),
   `pairs_of`, `mutate`, `problems_in_list(text) -> list[str]` (an anchor not found; a mutant equal to the
   blueprint) and `main()` with `--only NAME` (repeatable).
 
 - [ ] **Step 1: Write the failing tests.** Append to `tests/test_32_mutation_check.py`:
 
 ```python
-# ---- the hot tub recovery battery (W-8, spec §8, D56; plan calls P1, P2, P8; plan review m3; re-review A1) ----
+# ---- the hot tub recovery battery (W-8, spec §8, D56; plan calls P1, P2, P8; plan review m3; re-review A1, B1) ----
 _hot_spec = importlib.util.spec_from_file_location("mutation_check_hot_tub",
                                                    REPO / "scripts" / "mutation_check_hot_tub.py")
 hot = importlib.util.module_from_spec(_hot_spec)
 _hot_spec.loader.exec_module(hot)
 
-HOT_IDS = {f"M{i}" for i in range(1, 65)} | {"M66", "M67", "M68", "P1", "P2", "P8", "A1", "A1w", "A1r"}
+HOT_IDS = {f"M{i}" for i in range(1, 65)} | {"M66", "M67", "M68", "P1", "P2", "P8", "A1", "A1w", "A1r", "B1"}
 
 
 def test_hot_tub_battery_has_every_spec_mutation_once() -> None:
@@ -3346,9 +3394,9 @@ def test_hot_tub_killers_are_named_tests_in_tests_hot_tub() -> None:
 
 ```python
 #!/usr/bin/env python3
-"""Mutation check for automation/hot_tub_heater_recovery.yaml (W-8 spec §8, D56; plan calls P1, P2, P8; review m3, A1).
+"""Mutation check for automation/hot_tub_heater_recovery.yaml (W-8 spec §8, D56; plan calls P1, P2, P8; review m3, A1, B1).
 
-Each mutation is (name, anchor, replacement, killers). The name starts with its id (M1…M68, P1, P2, P8, A1, A1w, A1r). anchor and
+Each mutation is (name, anchor, replacement, killers). The name starts with its id (M1…M68, P1, P2, P8, A1, A1w, A1r, B1). anchor and
 replacement are strings, or tuples of the same length applied at once. Every occurrence of an anchor is replaced: the
 Write and Tell blocks, the fault reads and the schedule templates appear twice, and a mutation must reach both. Only
 the named killers run, and only a FAILED named test is a kill (scripts/mutation_check.judge). The named killers must
@@ -3688,7 +3736,7 @@ MUTATIONS: list[tuple[str, Anchor, Anchor, tuple[str, ...]]] = [
      (SCHEDULE + "test_rf3_a_limit_of_one_messages_at_the_first_failure",
       MESSAGES + "test_p8_a_limit_of_one_repeats_at_the_second_fault")),
     ("A1 the hold ignores the heater switched on after the stop (re-review A1)",
-     "((tid == 'tick' and not fault_on) or rearmed)", "(tid == 'tick' and not fault_on)",
+     " or rearmed) }}", ") }}",
      (CANCEL + "test_a1_switching_the_heater_on_after_a_stop_rearms",)),
     ("A1w the re-arm reads the heater even when Wanted is set (re-review A1)",
      "tid == ('rearm_wanted' if wanted_set else 'rearm_heater')", "tid == 'rearm_heater'",
@@ -3698,6 +3746,9 @@ MUTATIONS: list[tuple[str, Anchor, Anchor, tuple[str, ...]]] = [
      "rearmed: \"{% set w = wanted_id if wanted_set else heater_id %}{{ is_state(w, 'on') and "
      "states[w].last_changed > states[helper_id].last_changed }}\"",
      (CANCEL + "test_a1_a_restart_does_not_end_a_stop",)),
+    ("B1 the stop ends when no fault reads on, so a restart's unavailable window ends it (re-review B1)",
+     "is_state(oc_id, 'off') and (oh_id == '' or is_state(oh_id, 'off'))", "not fault_on",
+     (CANCEL + "test_b1_a_restart_with_an_unavailable_window_does_not_end_a_stop",)),
 ]
 
 
@@ -3848,20 +3899,21 @@ if __name__ == "__main__":
   | A1 | the hold ignores the heater switched on after the stop (re-review A1) | `test_a1_switching_the_heater_on_after_a_stop_rearms` |
   | A1w | the re-arm reads the heater even when Wanted is set (re-review A1) | `test_a1_with_wanted_only_wanted_switched_on_ends_the_stop` |
   | A1r | the re-arm reads last_changed, so a restart ends the stop (re-review A1) | `test_a1_a_restart_does_not_end_a_stop` |
+  | B1 | the stop ends when no fault reads on, so a restart's unavailable window ends it (re-review B1) | `test_b1_a_restart_with_an_unavailable_window_does_not_end_a_stop` |
 
 - [ ] **Step 4: Run them.** `uv run pytest tests/test_32_mutation_check.py -q`. Expected: `16 passed` (13 + 3). Then
   the battery, in the background: `flock -w 3600 /tmp/claude-1000/chim-suites.lock uv run python
   scripts/mutation_check_hot_tub.py`.
-  - Expected (the run in Provenance): `baseline  58 named killers: green`, 73 `killed` lines, and
-    `all 73 mutations killed`.
+  - Expected (the run in Provenance): `baseline  59 named killers: green`, 74 `killed` lines, and
+    `all 74 mutations killed`.
   - A `SURVIVED` or `ERRORED` line is a finding. Strengthen the named test (red first on the mutant, green on the
     real blueprint), or report a mutant that cannot be killed with its reason. Never rename a killer to one that
     happens to fail.
-- [ ] **Step 5: Commit**, with the battery's last 75 lines in the commit body.
+- [ ] **Step 5: Commit**, with the battery's last 76 lines in the commit body.
 
 ```bash
 git add scripts/mutation_check_hot_tub.py tests/test_32_mutation_check.py
-git commit -m "test(hot-tub-recovery): mutation battery M1–M68, P1, P2, P8, A1, A1w, A1r, each with a named killer (W-8 D56)"
+git commit -m "test(hot-tub-recovery): mutation battery M1–M68, P1, P2, P8, A1, A1w, A1r, B1, each with a named killer (W-8 D56)"
 ```
 
 ---
@@ -4086,13 +4138,13 @@ Each is checked from the helper's `r` history and the switches' logbook (D51).
 | D54 recovered message | 8 | T6 |
 | D55 how to stop | 7, 10 | P1, P2; README; RF1, RF2 |
 | D56 README and battery | 10, 11 | `test_09_docs.py`; `mutation_check_hot_tub.py` |
-| D57 a hand stop holds until he switches on (P1; amendment 2) | 7 | triggers `rearm_heater`, `rearm_wanted`, `rearmed`, option P1, R1's `not bare`; RF1, the four `test_a1_…`; mutations P1, A1, A1w, A1r |
+| D57 a hand stop holds until he switches on or the faults read off (P1; amendments 2, 3) | 7 | triggers `rearm_heater`, `rearm_wanted`, `rearmed`, option P1 (release on `off`), R1's `not bare`; RF1, the four `test_a1_…`, the B1 window test; mutations P1, A1, A1w, A1r, B1 |
 | D58 an attempt yields to a hand edit (P2) | 7 | the two P2 checks; RF2; mutation P2 |
 | D59 an ending idle keeps `r` (P6) | 4, 7 | R10, R5; T1, T32 |
 | D60 T44 ends `notup` (P7) | 7 | T44; M59 |
 | D61 `repeat` needs 2 faults (P8) | 8 | R1's event; RF3, `test_p8_…`; mutation P8 |
 | §5.5 restart table | 9 | T13, T14 |
 | T1–T44, T10b | 1–9 | the File structure table |
-| M1–M64, M66, M67, M68, P1, P2, P8, A1, A1w, A1r | 11 | the battery table |
+| M1–M64, M66, M67, M68, P1, P2, P8, A1, A1w, A1r, B1 | 11 | the battery table |
 | S1–S11 | 13, 14 | |
 | V1–V6 | 14 | follow-ups; V4 by S2 and S6, V5 by S1 |
