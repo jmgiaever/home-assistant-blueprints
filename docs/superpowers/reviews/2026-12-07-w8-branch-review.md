@@ -690,3 +690,165 @@ async def test_probe_a_power_return_off_report_cancels_a_dead_episode(hass: Home
           f"switch-ons {len(switch_ons(puck))}")
     assert helper(hass)["p"] == "idle" and hass.states.get(HEATER).state == "off"
 ```
+
+## Fix-wave re-review of a170860
+
+**Reviewed:** the fix wave `1d424d6..a170860a6733363190caaff7da733797490dd7ca` on `feat/w8-hot-tub-recovery` (13
+commits: `4ba3be0` I1, `7f5a6d4` I3, `619cdfd` I4, `0600291` I2, `4317726` I5, `b9384a6` m1, `181e5e6` m2, `e1228a4`
+m3, `80d2e61` m5, `e27fcb9` m6, `147f8e0` spec amendment 4, `dcb53cc` battery docstring, `a170860` m3 follow-up),
+against this review's findings above, and spec amendment 4 (`git diff 32e18db 147f8e0 -- docs/superpowers/specs/…`;
+the spec has not changed since `147f8e0`). I am the reviewer slot that wrote the plan re-reviews; I wrote none of
+the fix wave.
+
+**Rules kept:** I did not touch `.worktrees/w8-build` (read and `git archive` only). Every run was in a `git archive`
+copy of `a170860` in my scratchpad, under `flock -w 3600 /tmp/claude-1000/chim-suites.lock`. No call went to Hytta,
+and nothing was pushed. The only repo file I changed is this report.
+
+### Verdicts
+
+- **Spec amendment 4 (`147f8e0`): re-approved.** Every ruling stays within his decisions 1–5 and the earlier Ds, and
+  the amendment describes the code at `a170860` (checked rule by rule below). One wording nit (n1), not a blocker.
+- **Fix wave: approve.** Each of I1–I5 and m1–m3, m5, m6 is fixed as ruled, m4 is unchanged as ruled, and each fix
+  has a test that fails when I revert that fix hunk (23 reverts, all caught). The battery kills 103 of 103. I found
+  nothing the fix wave broke. Two nits and two observations below; none needs a change before merge.
+
+### What I ran
+
+At `a170860` (HA 2026.10.4, the repo venv; I did not run 2026.11.1 this round):
+
+| Run | Result |
+|---|---|
+| `pytest tests/hot_tub -q` | `125 passed in 127.63s` (82 before the wave, 43 added) |
+| `pytest tests/test_32_mutation_check.py -q` | `16 passed` |
+| `ruff check tests/hot_tub scripts/mutation_check_hot_tub.py tests/test_32_mutation_check.py` | `All checks passed!` |
+| `python scripts/mutation_check_hot_tub.py` | exit 0, `all 103 mutations killed` (74 before, 29 new rows: I1, I2, I2r, I2e, I2m, I2a, I2w, I3, I3d, I4, I5, I5r, I5w, I5d, I5p, m1, m1w, m1n, m1a, m1s, m2, m3, X3, X4, X5, X8, X9, m6, m6q) |
+
+I did not run the whole repo suite (the controller runs it at `a170860`).
+
+**My reverts** (`r4/mutants.py` in my scratchpad: each one replaces the fix's exact text, asserting how many times it
+occurs, in a fresh copy, then runs the finding's tests; "caught" = at least one named test fails):
+
+| Revert | Caught by |
+|---|---|
+| I1: both `save_persistent_states` steps removed | `test_i1_an_episode_start_saves_the_restore_store`, `test_i1_the_save_comes_after_the_write_and_before_the_message` |
+| I2 whole: P1h never marks | 4 `test_i2_*` and 4 in `test_06_cancel.py` (`rf1`, `a1_a_restart`, `b1_a_restart`, `a1_after_a_stop`) |
+| I2: P1's tick release ignores `held` | 4 `test_i2_*`, `test_rf1_a_hand_stop_while_dead_holds` |
+| I2: R1's trigger path ignores `held` | `test_i2_a_stop_while_dead_holds_when_the_node_comes_back_by_radio`, `…_the_held_stop_ends_…`, `…_before_the_first_tick_still_holds` |
+| I2: P1h also on a rearm run | `test_i2_a_rearm_while_dead_before_any_tick_releases_the_stop` |
+| I3 whole: R6d `due=0`, R11 `due=now` | both `test_i3_*` |
+| I3: R11 `due=now` only | both `test_i3_*`, `test_i4_an_overheat_while_dead_keeps_the_10_min_cool_off` |
+| I3: R6d `due=0` only | both `test_i3_*` |
+| I4: R5b's cool-off in `wait` only | `test_i4_an_overheat_while_dead_keeps_the_10_min_cool_off` |
+| I5 whole: rule 2 takes `dead` again, R11 without `off`, `node_back` false | 4 `test_i5_*` (the two "his off still cancels" tests pass, as they should) |
+| I5: `node_back` false | 3 `test_i5_*` |
+| I5: the window only while the node reads `dead` (`or` → `and`) | 3 `test_i5_*` |
+| I5: R11 without the `off` | `test_i5_a_power_return_off_while_the_node_still_reads_dead_resumes` |
+| m1 whole: rule 2 without `try` | 5 `test_m1_*` |
+| m1: `own_try` false | `test_m1_the_reboots_late_off_after_a_reload_is_the_attempts_own` |
+| m1: `fault_new` dropped | `test_m1_an_alarm_first_trip_in_a_stale_try_is_not_a_cancel` |
+| m1: the settle counted without a reboot step | `test_m1_without_a_reboot_switch_the_window_has_no_settle` |
+| m2: `told` back to `d.get('told', []) \| list` | `test_m2_…[null]`, `[5]`, `[true]` |
+| m3: step 4 "wanted unread" removed | both `test_m3_*` |
+| m3: R3w keeps the counted `n` | both `test_m3_*` |
+| m6: no dismiss | `test_m6_the_helper_notice_is_dismissed_once_the_helper_is_valid` |
+| m6: dismiss at every tick | `test_m6_a_valid_helper_unchanged_for_2_min_makes_no_dismiss` |
+
+m5 is test-only: `k3`, `k4`, `k5`, `k8` and `k9` are my tests, word for word, and the battery's X3, X4, X5, X8 and X9
+rows are killed by them (battery log).
+
+### Finding by finding
+
+- **I1 — fixed as ruled.** Both Write blocks end with `homeassistant.save_persistent_states` (`continue_on_error`)
+  after the read-back, so a mismatch stops before it, and before Tell. P1h's marker goes through the same Write. I
+  checked the service in HA 2026.10.4's source: `components/homeassistant/__init__.py:181-183` registers it with
+  plain `hass.services.async_register` (not an admin service), and it awaits `RestoreStateData.async_dump_states`,
+  which writes the store and logs its own errors. So the fix works outside the mock, and a failed save cannot stop
+  the run. The test's `seen.order` listener checks that every `set_value` is followed by the save, and that the save
+  comes before `test.notify`.
+- **I2 — fixed as ruled (option a).** `held` (a bare idle with `h` = 1) is excluded from P1's tick release and from
+  R1's trigger path, and only the rearm releases it, to a normal idle without `h`. P1h marks only a bare idle, only
+  once (`not held`), and never on a rearm run, so a rearm while the node is dead is not swallowed. The marker is the
+  fix wave's mechanism, not the ruling's, and the amendment says so. I agree with its reason: the stateless
+  alternative (the node status changed after the helper) would hold every stop across every HA restart, since the
+  node status is written after the helper is restored. That is the same class of trap as round 1's A1 mechanism. The
+  residuals (a stop written after the node is back but before the re-sent latch; no node status sensor; a missed
+  `alive` run) are stated in §20, and none of them is new to the fix wave.
+- **I3 — fixed as ruled.** R6d writes `due = now + fail_delay`, from the Outcome's `n_fail`/`c_fail`, so it is the R9
+  delay including slow retry past the limit and the overheat floor. R11 writes `max(now, due)`. R4 still writes 0, and
+  R4 can only fire once `now ≥ due`, so it never drops a pending delay.
+- **I4 — fixed as ruled.** R5b's `max(due, now + cooloff_overheat)` now applies in `dead` too, and R11's max keeps it.
+  Both orders are tested. Reverting only R11's max also fails the I4 test, so the two fixes pin each other.
+- **I5 — fixed as ruled (option a), plus the implementer's `node_back` window.** In `dead`, rule 2 no longer takes the
+  heater's `off`; R11 takes it with no reachability check and resumes at `max(now, due)`. If the node still reads
+  `dead`, the due tick's R4 goes back to `dead` once, with no message, and no write loop follows (tested). The
+  `node_back` window (`wait`, `probe`, stale `try`: node reads `dead`, or within `trip_grace` of the node status's
+  last change) goes beyond the ruling's "in dead", and §20 marks it as the implementer's reading. I judge it within
+  the ruling's purpose. The review's own PROBE-POWER had the order `alive` first, then the relay's `off`. With "in
+  dead" alone, that order would still cancel, which is exactly the case the ruling exists for. The two "his off still
+  cancels" tests (30 s after the return in `wait`, and in `probe`) bound the window.
+- **m1 — fixed as ruled.** Rule 2 takes a stale `try`; a cancel there writes an idle with `r` = `cancel`, so R12
+  counts nothing. `own_try` gives the stale `try` the live attempt's semantics (an `off` before the planned switch-on
+  plus the grace is overridden, as in D21's gap). `fault_new` keeps an alarm-first trip from reading as his `off`,
+  since no rule sets `tt` in `try`. All three are pinned by their own reverts. The residuals are stated in §5.3 and §20.
+- **m2 — fixed as ruled.** null, a number and a bool read as `[]` with no error, and a list keeps its string items.
+  See n2 for the string and object cases.
+- **m3 — fixed as ruled.** At step 4, a *Wanted* that reads neither `on` nor `off` sets `r` = `wait`, which leads to
+  R3w: `wait` with `n` = *n* − 1 and `due` = now, no switch command and no message. `a170860` narrowed the condition
+  from "not `on`" to "neither `on` nor `off`". That changes no behaviour, because an `off` has already set `r` =
+  `cancel`, but it stops the new step from masking battery row M28. R3w's `n` − 1 is correct, because `s` there is
+  the `try` object, which R3 counted. The R3w loop residual is stated for W-9.
+- **m4 — no change, as ruled.** The blueprint has no `due is number` change.
+- **m5 — fixed as ruled.** My five killers, verbatim, plus the five battery rows, all killed.
+- **m6 — fixed as ruled.** The guard's `else` dismisses `…_helper` on ticks within 120 s of the helper's
+  `last_updated`. Both directions are tested: dismissed after the helper is created, and no dismiss after 2 min
+  untouched. The README lines now match the code: the "Restart-proof" line, the exceptions in "Never on by itself",
+  the dead-node line, the stop paragraph and the *Wanted* row.
+
+### Spec amendment 4 against his decisions and the earlier Ds
+
+- **Decision 1** (both faults recover; overheat waits 10 min first): I4 enforces it in `dead`, where it was broken. I5
+  restores the heater after a power return, which is the cold-weather case in his words.
+- **Decision 2** (a message, then hourly until it works): I3 keeps the hourly retry across `dead` periods, where a
+  flapping node broke it.
+- **Decision 3** (a helper that survives restarts): I1 extends that to an unclean stop.
+- **Decisions 4 and 5**: untouched.
+- **D55/D57** (his stop holds): I2 (a) and m1 make it hold in two more cases. I2's marker narrows no earlier release:
+  a stop written while the node answers still ends on `off` (`test_i2_a_stop_while_reachable_…`,
+  `test_i2_a_restart_does_not_hold_…`), and B1 still holds (`test_i2_b1_…`).
+- **D42's accepted cost** (his own `off` around the node's return is overridden) is the controller's, stated with
+  its reason, and §20 states how far the window reaches as built. See n1.
+
+Text against code, rule by rule: R5, R5b, R6d, R11, R3w, §5.2's `due`/`told`/`h` rows and idle shapes, the guard
+paragraph, §5.3 step 4, §5.5's idle, try and dead rows, and D4, D19, D21, D35, D36, D40, D42, D49, D50, D56 and D57
+each say what `a170860` does. One check on §20's statement that the blueprint at `e27fcb9` was taken as the record:
+the `a170860` follow-up came after the amendment, and the amendment's m3 text ("neither `on` nor `off`") matches
+`a170860`, not `e1228a4`.
+
+### Nits and observations (no change needed before merge)
+
+- **n1 (wording, I5 window without a node status sensor).** Without a node status sensor, `dead` lasts until the
+  next tick after the heater reads available again, so "the node's return" covers his `off` for up to 60 s after the
+  return, not 10 s. The same applies with a sensor if the `alive` run is dropped (`mode: single`). My probe (two
+  scratch tests in `r4/test_zz_probes.py`, FULL inputs without `node_status_sensor`, run on `a170860` under the
+  lock: `2 passed`) shows it. A dead episode, the heater `unavailable` → `on` at :35, and his `off` 20 s later, before
+  the tick, gave the output `phase after his off: wait | later phase: probe | new switch-ons: 1`: the attempt
+  switched the heater on again. The control, with his `off` 70 s after the return (after the tick's R11), gave
+  `{'p': 'idle', 'r': 'cancel'} | new switch-ons: 0 | events: ['stop']`. This is within the controller's accepted
+  cost ("his own off in the seconds around the node's return"), and §20 does say "Without a node status sensor only
+  `dead` has it". But §5.6 and the README say "within 10 s of its status changing" / "within about 10 s", which
+  under-states it for that setup. Hytta has the sensor. If the text is touched again, one clause would cover it
+  ("without a node status sensor, until the next tick after it answers"). No code change.
+
+- **n2 (test gap, m2).** The implementer's reading for a `told` that is a string or an object (it reads as `[]`) has
+  no test that fails without it. With the old `| list`, `"limit"` reads as `['l','i','m','i','t']` and `{"a":1}` as
+  `['a']`. Neither raises, so the `"x"`, `"limit"` and `{"a":1}` cases of `test_m2_…` pass on the reverted code (only
+  null, 5 and true fail). This is harmless: neither list contains `limit`, `dead` or `stop`. A one-line assertion
+  (`helper(hass)["told"] == []` after a write) would pin the reading.
+- **o1 (observation).** m6's dismiss also runs on the two ticks after every blueprint Write, because a Write updates
+  `last_updated`. That is a few `call_service` events per transition, not one a minute. D40 lists "set" among the
+  triggers, so the text already covers it.
+- **o2 (observation, stated in §20).** A power return in `probe` counts as a failed restart (R10f `notup`). Past the
+  limit, that means the heater stays off until the hold window ends, plus the 60-min slow retry, and `limit` may be
+  sent for a restart that did not fail. This is better than before the wave, when that `off` cancelled the episode.
+  §20's narrow rule (`probe` + `off` + `node_back` → `wait` now, uncounted) is worth a follow-up, given the
+  cold-weather aim.
