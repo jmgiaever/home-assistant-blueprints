@@ -852,3 +852,26 @@ the `a170860` follow-up came after the amendment, and the amendment's m3 text ("
   sent for a restart that did not fail. This is better than before the wave, when that `off` cancelled the episode.
   §20's narrow rule (`probe` + `off` + `node_back` → `wait` now, uncounted) is worth a follow-up, given the
   cold-weather aim.
+
+## Merge review of 34c15a8 (W-8 onto master)
+
+Reviewer slot 4, 2026-12-07. Merge commit `34c15a8d6be9` has two parents: `a170860` (the head approved above) and `5d946f5` (master). Their merge base is `ec2ddb0`. I only read the commits; I ran no suite.
+
+**Verdict: approve.**
+
+1. **W-8's own files are unchanged.** `git diff a170860 34c15a8 -- automation/hot_tub_heater_recovery.yaml tests/hot_tub scripts/mutation_check_hot_tub.py` is empty.
+2. **Outside W-8's own files, the merge touches README.md, plus W-8's own change to `tests/test_32_mutation_check.py`.**
+   - `git diff 5d946f5 34c15a8` with the brief's excludes lists `README.md` (+68) and `tests/test_32_mutation_check.py` (+27).
+   - The second file is W-8's own change, carried over unchanged. `git diff a170860 34c15a8 -- tests/test_32_mutation_check.py` is empty, and master did not touch it after the merge base.
+   - The brief's exclude list simply misses this file. This is not a finding.
+   - README.md is the only file both sides changed after `ec2ddb0`.
+   - `git show --remerge-diff 34c15a8` shows the resolution is only in README.md, in two conflict hunks:
+     - the sections: the network-block section goes first, then the hot tub section;
+     - the Development block: both `mutation_check_*` lines are kept.
+3. **The README is whole on both sides.** I compared it section by section, in a script:
+   - Every `##` section of each parent is byte-identical in the merge. The one exception is Development, which is the union of both sides' lines with nothing extra.
+   - Every line each side added after the merge base is present in the merge: 68 lines from a170860 and 37 from 5d946f5, none missing.
+   - No conflict markers are left in README.md, tests, scripts or automation.
+   - The spacing between headings follows the file's existing pattern.
+
+Since 1 and 2 show nothing, I did not rerun the suite. I rely on the controller's run at 34c15a8: 709 passed, 1 xfailed; hot tub 103/103; network block 43/43; ruff clean.
